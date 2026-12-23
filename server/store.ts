@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   MIN_ORDER_AMOUNT,
   PAYMENT_METHOD_LABEL,
@@ -86,11 +87,33 @@ interface ServerDb {
   storefront: StorefrontConfig;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const BUNDLED_DB_PATH = path.join(DATA_DIR, 'store.json');
 const IS_VERCEL = Boolean(process.env.VERCEL);
 
+function resolveBundledDbPath(): string {
+  const cwdCandidate = path.resolve(process.cwd(), 'data', 'store.json');
+  if (fs.existsSync(cwdCandidate)) return cwdCandidate;
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    const candidates = [
+      path.resolve(moduleDir, '..', 'data', 'store.json'),
+      path.resolve(moduleDir, 'data', 'store.json'),
+      path.resolve(moduleDir, '..', '..', 'data', 'store.json'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch {
+    // Ignore if import.meta.url is unavailable
+  }
+  return cwdCandidate;
+}
+
+const BUNDLED_DB_PATH = resolveBundledDbPath();
+
 // Use configured SESSION_SECRET in multi-instance serverless environments, with ephemeral fallback in dev
+if (IS_VERCEL && !process.env.SESSION_SECRET) {
+  console.warn('[CDC] SESSION_SECRET is not set on Vercel; using an ephemeral per-instance secret.');
+}
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 // Short in-memory cache so serverless logins don't re-fetch the Google Sheet on every request

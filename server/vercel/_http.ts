@@ -19,7 +19,13 @@ export function sendJson(res: VercelResponse, statusCode: number, payload: unkno
   res.end(JSON.stringify(payload));
 }
 
-export function sendText(res: VercelResponse, statusCode: number, contentType: string, body: string, extraHeaders?: Record<string, string>): void {
+export function sendText(
+  res: VercelResponse,
+  statusCode: number,
+  contentType: string,
+  body: string,
+  extraHeaders?: Record<string, string>
+): void {
   if (res.writableEnded) return;
   res.statusCode = statusCode;
   res.setHeader('Content-Type', contentType);
@@ -39,9 +45,36 @@ export function getHeader(req: VercelRequest, name: string): string {
 
 export function parseRequestUrl(req: VercelRequest): URL {
   const proto = getHeader(req, 'x-forwarded-proto').split(',')[0]?.trim() || 'https';
-  const host = getHeader(req, 'x-forwarded-host').split(',')[0]?.trim() || getHeader(req, 'host') || 'localhost';
+  const host =
+    getHeader(req, 'x-forwarded-host').split(',')[0]?.trim() || getHeader(req, 'host') || 'localhost';
+  const base = `${proto}://${host}`;
   const rawUrl = req.url || '/';
-  return new URL(rawUrl, `${proto}://${host}`);
+  const parsed = new URL(rawUrl, base);
+
+  // If Vercel rewrote the path internally to /api/index, restore the original requested path from headers
+  if (parsed.pathname === '/api/index' || parsed.pathname === '/api/index.js') {
+    const headerCandidates = [
+      getHeader(req, 'x-vercel-original-path'),
+      getHeader(req, 'x-original-url'),
+      getHeader(req, 'x-forwarded-uri'),
+      getHeader(req, 'x-invoke-path'),
+      getHeader(req, 'x-matched-path'),
+    ];
+    for (const candidate of headerCandidates) {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith('/api/index')) continue;
+      if (trimmed.startsWith('/')) {
+        const restored = new URL(trimmed, base);
+        if (!restored.search && parsed.search) {
+          restored.search = parsed.search;
+        }
+        return restored;
+      }
+    }
+  }
+
+  return parsed;
 }
 
 export function getQueryString(req: VercelRequest, url: URL, key: string): string {
@@ -53,7 +86,9 @@ export function getQueryString(req: VercelRequest, url: URL, key: string): strin
 
 const MAX_BODY_BYTES = 6 * 1024 * 1024;
 
-export async function readJsonBody(req: VercelRequest): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }> {
+export async function readJsonBody(
+  req: VercelRequest
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }> {
   if (req.body !== undefined) {
     if (typeof req.body === 'object' && req.body !== null && !Array.isArray(req.body)) {
       return { ok: true, data: req.body as Record<string, unknown> };
@@ -78,7 +113,9 @@ export async function readJsonBody(req: VercelRequest): Promise<{ ok: true; data
     let total = 0;
     let settled = false;
 
-    const finish = (result: { ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }) => {
+    const finish = (
+      result: { ok: true; data: Record<string, unknown> } | { ok: false; status: number; error: string }
+    ) => {
       if (!settled) {
         settled = true;
         resolve(result);

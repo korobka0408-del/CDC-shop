@@ -178,6 +178,10 @@ export function createApiRouter() {
     res.status(200).send(xml);
   });
 
+  router.get('/api/health', (_req, res) => {
+    res.json({ ok: true, runtime: 'express' });
+  });
+
   // Public storefront configuration (never contains secrets, URLs, or admin accounts)
   router.get('/api/config', (_req, res) => {
     const db = getDb();

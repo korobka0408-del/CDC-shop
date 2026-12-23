@@ -1,14 +1,16 @@
 import {
   CATEGORIES,
+  type CategoryId,
   type CreateOrderPayload,
   type OrderStatus,
-} from '../src/types';
+} from '../../src/types';
+import { WAREHOUSE_GROUP_ORDER, type WarehouseGroupId } from '../../src/utils/dynamicCatalog';
 import {
   parseAutotechnicsCsv,
   pushToStoreSheet,
   syncWarehouseFromAppsScript,
   validateExternalUrl,
-} from '../server/integrations';
+} from '../integrations';
 import {
   applyStoredPhotosToSyncedWarehouse,
   authenticateAdminAsync,
@@ -26,14 +28,15 @@ import {
   loginCustomer,
   registerCustomer,
   saveDb,
+  searchCatalog,
   setWarehouseItemPhoto,
   updateAdminAccountCredentials,
   updateCustomerProfile,
   updateOrderStatus,
   verifyAdminToken,
   verifyCustomerToken,
-} from '../server/store';
-import { decodeVinAsync, isLikelyVin } from '../server/vin';
+} from '../store';
+import { decodeVinAsync, isLikelyVin } from '../vin';
 import {
   getHeader,
   getQueryString,
@@ -71,8 +74,9 @@ function escapeXml(str: string): string {
 }
 
 /**
- * Lightweight pure-Node Vercel Serverless Function dispatcher (zero Express, zero Vite, zero disk writes).
- * Handles remaining /api/*, /robots.txt, and /sitemap.xml routes cleanly under Vercel Hobby function limits.
+ * Single consolidated pure-Node Vercel Serverless Function dispatcher.
+ * Bundled via esbuild into api/index.js with zero Express, zero Vite,
+ * zero external npm packages, and zero filesystem writes.
  */
 export default async function handler(req: VercelRequest, res: VercelResponse): Promise<void> {
   if (req.method === 'OPTIONS') {
@@ -83,7 +87,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
 
   try {
     const url = parseRequestUrl(req);
-    const pathname = url.pathname;
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
     const method = (req.method || 'GET').toUpperCase();
     const authHeader = getHeader(req, 'authorization');
 
@@ -130,6 +134,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
+    if (method === 'GET' && (pathname === '/api/health' || pathname === '/api')) {
+      sendJson(res, 200, { ok: true, runtime: 'vercel-serverless' });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/config') {
       const db = getDb();
       const { groups, totalInStock } = getActiveWarehouseGroups();
@@ -139,6 +148,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         activeGroups: groups,
         warehouseTotalInStock: totalInStock,
       });
+      return;
+    }
+
+    if ((method === 'GET' || method === 'POST') && pathname === '/api/search') {
+      let rawQuery = '';
+      let rawCat = 'all';
+      let rawGroup = 'all';
+
+      if (method === 'POST') {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { success: false, error: bodyResult.error });
+          return;
+        }
+        const b = bodyResult.data;
+        rawQuery =
+          (typeof b.query === 'string' && b.query) ||
+          (typeof b.q === 'string' && b.q) ||
+          (typeof b.article === 'string' && b.article) ||
+          (typeof b.vin === 'string' && b.vin) ||
+          '';
+        rawCat = typeof b.category === 'string' ? b.category : 'all';
+        rawGroup = typeof b.group === 'string' ? b.group : 'all';
+      } else {
+        rawQuery =
+          getQueryString(req, url, 'q') ||
+          getQueryString(req, url, 'query') ||
+          getQueryString(req, url, 'article') ||
+          getQueryString(req, url, 'vin') ||
+          '';
+        rawCat = getQueryString(req, url, 'category') || 'all';
+        rawGroup = getQueryString(req, url, 'group') || 'all';
+      }
+
+      const q = rawQuery.slice(0, 120);
+      const validCat = CATEGORIES.some((c) => c.id === rawCat)
+        ? (rawCat as CategoryId)
+        : rawCat === 'all'
+          ? 'all'
+          : (CATEGORIES.find((c) => c.slug === rawCat)?.id ?? 'all');
+      const validGroup =
+        rawGroup !== 'all' && WAREHOUSE_GROUP_ORDER.includes(rawGroup as WarehouseGroupId)
+          ? (rawGroup as WarehouseGroupId)
+          : 'all';
+
+      const result = await searchCatalog({ query: q, categoryId: validCat, group: validGroup });
+      sendJson(res, 200, { success: true, ...result });
       return;
     }
 
@@ -270,7 +326,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       return;
     }
 
-    // Fallback login handler (direct route lives in api/admin/login.ts)
+    // Admin login
     if (method === 'POST' && pathname === '/api/admin/login') {
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) {
@@ -385,15 +441,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           }
         }
 
-        if (typeof body.uniqueTradeLogin === 'string') db.uniqueTradeLogin = body.uniqueTradeLogin.trim().slice(0, 120);
-        if (body.uniqueTradeMode === 'demo' || body.uniqueTradeMode === 'live') db.uniqueTradeMode = body.uniqueTradeMode;
+        if (typeof body.uniqueTradeLogin === 'string')
+          db.uniqueTradeLogin = body.uniqueTradeLogin.trim().slice(0, 120);
+        if (body.uniqueTradeMode === 'demo' || body.uniqueTradeMode === 'live')
+          db.uniqueTradeMode = body.uniqueTradeMode;
         if (typeof body.uniqueTradeApiKey === 'string' && body.uniqueTradeApiKey.trim() !== '') {
           db.uniqueTradeApiKey = body.uniqueTradeApiKey.trim();
         } else if (body.clearUniqueTradeKey === true) {
           db.uniqueTradeApiKey = '';
         }
-        if (typeof body.autonovaLogin === 'string') db.autonovaLogin = body.autonovaLogin.trim().slice(0, 120);
-        if (typeof body.autonovaClientId === 'string') db.autonovaClientId = body.autonovaClientId.trim().slice(0, 120);
+        if (typeof body.autonovaLogin === 'string')
+          db.autonovaLogin = body.autonovaLogin.trim().slice(0, 120);
+        if (typeof body.autonovaClientId === 'string')
+          db.autonovaClientId = body.autonovaClientId.trim().slice(0, 120);
         if (typeof body.autonovaPassword === 'string' && body.autonovaPassword.trim() !== '') {
           db.autonovaPassword = body.autonovaPassword.trim();
         } else if (body.clearAutonovaPassword === true) {
@@ -408,21 +468,58 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             return;
           }
           db.storefront = {
-            storeName: typeof sf.storeName === 'string' && sf.storeName.trim() ? sf.storeName.trim().slice(0, 60) : db.storefront.storeName,
-            shortLogo: typeof sf.shortLogo === 'string' && sf.shortLogo.trim() ? sf.shortLogo.trim().slice(0, 8).toUpperCase() : db.storefront.shortLogo,
+            storeName:
+              typeof sf.storeName === 'string' && sf.storeName.trim()
+                ? sf.storeName.trim().slice(0, 60)
+                : db.storefront.storeName,
+            shortLogo:
+              typeof sf.shortLogo === 'string' && sf.shortLogo.trim()
+                ? sf.shortLogo.trim().slice(0, 8).toUpperCase()
+                : db.storefront.shortLogo,
             logoUrl,
-            phonePrimary: typeof sf.phonePrimary === 'string' ? sf.phonePrimary.trim().slice(0, 40) : db.storefront.phonePrimary,
-            phoneSecondary: typeof sf.phoneSecondary === 'string' ? sf.phoneSecondary.trim().slice(0, 40) : db.storefront.phoneSecondary,
-            email: typeof sf.email === 'string' ? sf.email.trim().slice(0, 80) : db.storefront.email,
+            phonePrimary:
+              typeof sf.phonePrimary === 'string'
+                ? sf.phonePrimary.trim().slice(0, 40)
+                : db.storefront.phonePrimary,
+            phoneSecondary:
+              typeof sf.phoneSecondary === 'string'
+                ? sf.phoneSecondary.trim().slice(0, 40)
+                : db.storefront.phoneSecondary,
+            email:
+              typeof sf.email === 'string' ? sf.email.trim().slice(0, 80) : db.storefront.email,
             city: typeof sf.city === 'string' ? sf.city.trim().slice(0, 60) : db.storefront.city,
-            pickupAddress: typeof sf.pickupAddress === 'string' ? sf.pickupAddress.trim().slice(0, 180) : db.storefront.pickupAddress,
-            workHours: typeof sf.workHours === 'string' ? sf.workHours.trim().slice(0, 120) : db.storefront.workHours,
-            ibanRecipient: typeof sf.ibanRecipient === 'string' ? sf.ibanRecipient.trim().slice(0, 120) : db.storefront.ibanRecipient,
-            ibanCode: typeof sf.ibanCode === 'string' ? sf.ibanCode.trim().slice(0, 40) : db.storefront.ibanCode,
-            ibanEdrpou: typeof sf.ibanEdrpou === 'string' ? sf.ibanEdrpou.trim().slice(0, 20) : db.storefront.ibanEdrpou,
-            heroTitle: typeof sf.heroTitle === 'string' && sf.heroTitle.trim() ? sf.heroTitle.trim().slice(0, 140) : db.storefront.heroTitle,
-            heroSubtitle: typeof sf.heroSubtitle === 'string' ? sf.heroSubtitle.trim().slice(0, 260) : db.storefront.heroSubtitle,
-            heroCta: typeof sf.heroCta === 'string' && sf.heroCta.trim() ? sf.heroCta.trim().slice(0, 40) : db.storefront.heroCta,
+            pickupAddress:
+              typeof sf.pickupAddress === 'string'
+                ? sf.pickupAddress.trim().slice(0, 180)
+                : db.storefront.pickupAddress,
+            workHours:
+              typeof sf.workHours === 'string'
+                ? sf.workHours.trim().slice(0, 120)
+                : db.storefront.workHours,
+            ibanRecipient:
+              typeof sf.ibanRecipient === 'string'
+                ? sf.ibanRecipient.trim().slice(0, 120)
+                : db.storefront.ibanRecipient,
+            ibanCode:
+              typeof sf.ibanCode === 'string'
+                ? sf.ibanCode.trim().slice(0, 40)
+                : db.storefront.ibanCode,
+            ibanEdrpou:
+              typeof sf.ibanEdrpou === 'string'
+                ? sf.ibanEdrpou.trim().slice(0, 20)
+                : db.storefront.ibanEdrpou,
+            heroTitle:
+              typeof sf.heroTitle === 'string' && sf.heroTitle.trim()
+                ? sf.heroTitle.trim().slice(0, 140)
+                : db.storefront.heroTitle,
+            heroSubtitle:
+              typeof sf.heroSubtitle === 'string'
+                ? sf.heroSubtitle.trim().slice(0, 260)
+                : db.storefront.heroSubtitle,
+            heroCta:
+              typeof sf.heroCta === 'string' && sf.heroCta.trim()
+                ? sf.heroCta.trim().slice(0, 40)
+                : db.storefront.heroCta,
           };
         }
 
@@ -450,7 +547,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           return;
         }
         const db = getDb();
-        const overrideUrl = typeof bodyResult.data.scriptUrl === 'string' ? bodyResult.data.scriptUrl.trim() : '';
+        const overrideUrl =
+          typeof bodyResult.data.scriptUrl === 'string' ? bodyResult.data.scriptUrl.trim() : '';
         const targetUrl = overrideUrl || db.storeSheetScriptUrl;
         if (!targetUrl) {
           sendJson(res, 400, { error: 'Вкажіть URL Google Apps Script для Таблиці магазину.' });
@@ -478,7 +576,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           return;
         }
         const db = getDb();
-        const overrideUrl = typeof bodyResult.data.scriptUrl === 'string' ? bodyResult.data.scriptUrl.trim() : '';
+        const overrideUrl =
+          typeof bodyResult.data.scriptUrl === 'string' ? bodyResult.data.scriptUrl.trim() : '';
         const targetUrl = overrideUrl || db.warehouseScriptUrl;
         if (!targetUrl) {
           sendJson(res, 400, { error: 'Вкажіть URL Google Apps Script для Складу СТО.' });
@@ -510,7 +609,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           });
         } catch {
           sendJson(res, 502, {
-            error: 'Не вдалося отримати дані зі Складу СТО. Переконайтеся, що веб-додаток опубліковано з доступом «Усі користувачі».',
+            error:
+              'Не вдалося отримати дані зі Складу СТО. Переконайтеся, що веб-додаток опубліковано з доступом «Усі користувачі».',
           });
         }
         return;
@@ -561,8 +661,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           sendJson(res, bodyResult.status, { error: bodyResult.error });
           return;
         }
-        const csvContent = typeof bodyResult.data.csvContent === 'string' ? bodyResult.data.csvContent : '';
-        const filename = typeof bodyResult.data.filename === 'string' ? bodyResult.data.filename.trim().slice(0, 120) : 'autotechnics.csv';
+        const csvContent =
+          typeof bodyResult.data.csvContent === 'string' ? bodyResult.data.csvContent : '';
+        const filename =
+          typeof bodyResult.data.filename === 'string'
+            ? bodyResult.data.filename.trim().slice(0, 120)
+            : 'autotechnics.csv';
         if (!csvContent.trim()) {
           sendJson(res, 400, { error: 'CSV-файл порожній.' });
           return;
@@ -579,7 +683,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         db.autotechnicsCsvUpdatedAt = new Date().toISOString();
         db.autotechnicsCsvFilename = filename;
         saveDb(db);
-        sendJson(res, 200, { importedCount: parsed.length, settings: getAdminSettingsResponse(admin.id) });
+        sendJson(res, 200, {
+          importedCount: parsed.length,
+          settings: getAdminSettingsResponse(admin.id),
+        });
         return;
       }
 
