@@ -164,16 +164,36 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ login: loginName, password: loginPassword }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: {
+        error?: string;
+        token?: string;
+        admin?: AdminAccountPublic;
+        settings?: AdminSettingsResponse;
+      } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          setLoginError(
+            `Сервер повернув некоректну відповідь (${res.status}). Перевірте, що функція /api розгорнута.`
+          );
+          return;
+        }
+      }
       if (!res.ok) {
-        setLoginError(data.error || 'Невірний логін або пароль.');
+        setLoginError(data.error || `Помилка авторизації (${res.status}).`);
+        return;
+      }
+      if (!data.token || !data.admin) {
+        setLoginError('Сервер не повернув дані сесії. Спробуйте ще раз.');
         return;
       }
       setLoginPassword('');
-      setToken(data.token as string);
-      setCurrentAdmin(data.admin as AdminAccountPublic);
+      setToken(data.token);
+      setCurrentAdmin(data.admin);
       if (data.settings) {
-        hydrateSettings(data.settings as AdminSettingsResponse);
+        hydrateSettings(data.settings);
       }
     } catch {
       setLoginError('Помилка зʼєднання із сервером.');

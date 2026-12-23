@@ -86,10 +86,12 @@ interface ServerDb {
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_PATH = path.join(DATA_DIR, 'store.json');
+const BUNDLED_DB_PATH = path.join(DATA_DIR, 'store.json');
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const DB_PATH = IS_VERCEL ? path.join('/tmp', 'cdc-store.json') : BUNDLED_DB_PATH;
 
-// Ephemeral in-memory HMAC secret (no environment variable setup required)
-const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+// Use configured SESSION_SECRET in multi-instance serverless environments, with ephemeral fallback in dev
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 const DEFAULT_STOREFRONT: StorefrontConfig = {
   storeName: 'Car Dream Custom',
@@ -220,10 +222,11 @@ function createInitialDb(): ServerDb {
 
 let cachedDb: ServerDb | null = null;
 
-function ensureDir() {
+function ensureDir(filePath: string) {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
   } catch {
     // Ephemeral filesystem fallback
@@ -232,10 +235,14 @@ function ensureDir() {
 
 export function getDb(): ServerDb {
   if (cachedDb) return cachedDb;
-  ensureDir();
+  const readPath = fs.existsSync(DB_PATH)
+    ? DB_PATH
+    : fs.existsSync(BUNDLED_DB_PATH)
+      ? BUNDLED_DB_PATH
+      : null;
   try {
-    if (fs.existsSync(DB_PATH)) {
-      const raw = fs.readFileSync(DB_PATH, 'utf8');
+    if (readPath) {
+      const raw = fs.readFileSync(readPath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<ServerDb>;
       const base = createInitialDb();
       cachedDb = {
@@ -264,13 +271,15 @@ export function getDb(): ServerDb {
     // Fall back to fresh DB
   }
   cachedDb = createInitialDb();
-  saveDb(cachedDb);
+  if (!IS_VERCEL) {
+    saveDb(cachedDb);
+  }
   return cachedDb;
 }
 
 export function saveDb(db: ServerDb): void {
   cachedDb = db;
-  ensureDir();
+  ensureDir(DB_PATH);
   try {
     fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
   } catch {
