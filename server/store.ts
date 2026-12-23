@@ -368,15 +368,21 @@ export function authenticateAdmin(
   password: string
 ): { ok: true; token: string; admin: AdminAccountPublic } | { ok: false; error: string } {
   const db = getDb();
-  const normalizedLogin = login.trim().toLowerCase();
-  if (!normalizedLogin || !password) {
+  const rawNormalized = login.trim().toLowerCase();
+  if (!rawNormalized || !password) {
     return { ok: false, error: 'Вкажіть логін та пароль.' };
   }
+  const aliasMap: Record<string, AdminAccountId> = {
+    tetyana: 'tetiana',
+    admin: 'tetiana',
+  };
+  const resolvedAliasId = aliasMap[rawNormalized];
   const account = db.adminAccounts.find(
     (a) =>
-      a.login.trim().toLowerCase() === normalizedLogin ||
-      a.displayName.trim().toLowerCase() === normalizedLogin ||
-      a.id === normalizedLogin
+      a.login.trim().toLowerCase() === rawNormalized ||
+      a.displayName.trim().toLowerCase() === rawNormalized ||
+      a.id === rawNormalized ||
+      (resolvedAliasId !== undefined && a.id === resolvedAliasId)
   );
   if (!account || !verifyPasswordHash(password, account.passwordHash)) {
     return { ok: false, error: 'Невірний логін або пароль.' };

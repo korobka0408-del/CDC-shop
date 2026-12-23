@@ -56,6 +56,7 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
 
   const [loginName, setLoginName] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginLoading, setLoginLoading] = useState(false);
 
@@ -157,12 +158,17 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
+    const cleanedLogin = loginName.trim();
+    if (!cleanedLogin || !loginPassword) {
+      setLoginError('Вкажіть логін та пароль.');
+      return;
+    }
     setLoginLoading(true);
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ login: loginName, password: loginPassword }),
+        body: JSON.stringify({ login: cleanedLogin, password: loginPassword }),
       });
       const rawText = await res.text();
       let data: {
@@ -175,9 +181,7 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         try {
           data = JSON.parse(rawText);
         } catch {
-          setLoginError(
-            `Сервер повернув некоректну відповідь (${res.status}). Перевірте, що функція /api розгорнута.`
-          );
+          setLoginError(`Не вдалося обробити відповідь сервера (${res.status}). Спробуйте ще раз.`);
           return;
         }
       }
@@ -190,6 +194,7 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         return;
       }
       setLoginPassword('');
+      setShowLoginPassword(false);
       setToken(data.token);
       setCurrentAdmin(data.admin);
       if (data.settings) {
@@ -563,15 +568,26 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
               <label htmlFor="admin-pass" className="block text-xs font-medium text-[#374151] mb-1.5">
                 Пароль
               </label>
-              <input
-                id="admin-pass"
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Введіть пароль"
-                className="w-full px-3.5 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-              />
+              <div className="relative">
+                <input
+                  id="admin-pass"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  required
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Введіть пароль"
+                  className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword((prev) => !prev)}
+                  aria-label={showLoginPassword ? 'Приховати пароль' : 'Показати пароль'}
+                  title={showLoginPassword ? 'Приховати пароль' : 'Показати пароль'}
+                  className="absolute inset-y-0 right-0 px-3 flex items-center text-[#64748B] hover:text-[#111827] cursor-pointer"
+                >
+                  {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             {loginError && (
