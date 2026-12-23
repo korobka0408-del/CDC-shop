@@ -1,0 +1,6 @@
+{
+  "name": "Car Dream Custom",
+  "description": "Car Dream Custom (CDC) — інтернет-магазин автозапчастин з пошуком за OEM-артикулом, назвою та 17-значним VIN-кодом, швидкою відправкою по Україні та самовивозом у Черкасах.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

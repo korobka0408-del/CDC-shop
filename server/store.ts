@@ -1,0 +1,1342 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  MIN_ORDER_AMOUNT,
+  PAYMENT_METHOD_LABEL,
+  formatPriceUAH,
+  type AdminAccountId,
+  type AdminAccountPublic,
+  type AdminOrder,
+  type AdminOrderItem,
+  type AdminSettingsResponse,
+  type AdminWarehouseItem,
+  type CategoryId,
+  type CreateOrderPayload,
+  type CustomerDeliveryDefaults,
+  type CustomerOrderSummary,
+  type CustomerProfile,
+  type DeliveryMethod,
+  type OrderConfirmation,
+  type OrderStatus,
+  type PartSource,
+  type PublicProduct,
+  type StorefrontConfig,
+  type UniqueTradeMode,
+} from '../src/types';
+import {
+  formatDeliveryLabel,
+  type InventoryRecord,
+  pushToStoreSheet,
+  queryAutonovaApi,
+  queryUniqueTradeApi,
+} from './integrations';
+import { decodeVin, decodeVinAsync, isLikelyVin, normalizeVin } from './vin';
+import {
+  WAREHOUSE_GROUP_ORDER,
+  buildDynamicCatalogGroups,
+  classifyWarehouseItemGroup,
+  type DynamicCatalogGroup,
+  type WarehouseGroupId,
+} from '../src/utils/dynamicCatalog';
+
+interface AdminAccountRecord {
+  id: AdminAccountId;
+  displayName: string;
+  login: string;
+  passwordHash: string;
+}
+
+interface CustomerRecord {
+  id: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  normalizedPhone: string;
+  passwordHash: string;
+  createdAt: string;
+  savedDelivery: CustomerDeliveryDefaults;
+}
+
+interface ServerDb {
+  adminAccounts: AdminAccountRecord[];
+  customers: CustomerRecord[];
+  markupPercent: number;
+  storeSheetScriptUrl: string;
+  storeSheetLastPush: string | null;
+  warehouseScriptUrl: string;
+  warehouseLastSync: string | null;
+  uniqueTradeApiUrl: string;
+  uniqueTradeLogin: string;
+  uniqueTradeApiKey: string;
+  uniqueTradeMode: UniqueTradeMode;
+  autonovaAuthUrl: string;
+  autonovaCatalogUrl: string;
+  autonovaLogin: string;
+  autonovaPassword: string;
+  autonovaClientId: string;
+  autotechnicsCsvUpdatedAt: string | null;
+  autotechnicsCsvFilename: string | null;
+  autotechnicsItems: InventoryRecord[];
+  warehouseItems: InventoryRecord[];
+  warehousePhotos: Record<string, string>;
+  orders: AdminOrder[];
+  nextOrderNumber: number;
+  storefront: StorefrontConfig;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DB_PATH = path.join(DATA_DIR, 'store.json');
+
+// Ephemeral in-memory HMAC secret (no environment variable setup required)
+const SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
+const DEFAULT_STOREFRONT: StorefrontConfig = {
+  storeName: 'Car Dream Custom',
+  shortLogo: 'CDC',
+  logoUrl: '',
+  phonePrimary: '+38 (067) 412-88-30',
+  phoneSecondary: '+38 (093) 204-15-70',
+  email: 'sales@cardreamcustom.ua',
+  city: 'Черкаси',
+  pickupAddress: 'м. Черкаси, вул. Смілянська, 144/2',
+  workHours: 'Пн–Пт: 08:30–18:30 · Сб: 09:00–15:00',
+  ibanRecipient: 'ФОП Коробка Андрій Анатолійович',
+  ibanCode: 'UA723052990000026006030212070',
+  ibanEdrpou: '3301814731',
+  heroTitle: 'Точний підбір автозапчастин за артикулом та VIN-кодом',
+  heroSubtitle: 'Власний склад СТО у Черкасах із відправкою в день замовлення та швидкою доставкою по всій Україні.',
+  heroCta: 'Знайти запчастину',
+};
+
+// Ephemeral server-side cache for live supplier API results so shoppers can inspect & order them
+const LIVE_SUPPLIER_CACHE_TTL_MS = 1000 * 60 * 30;
+const LIVE_SUPPLIER_CACHE_MAX = 1000;
+const liveSupplierCache = new Map<string, { record: InventoryRecord; expiresAt: number }>();
+
+function cacheLiveSupplierRecords(records: InventoryRecord[]) {
+  const now = Date.now();
+  if (liveSupplierCache.size > LIVE_SUPPLIER_CACHE_MAX) {
+    for (const [k, v] of liveSupplierCache.entries()) {
+      if (v.expiresAt <= now) liveSupplierCache.delete(k);
+    }
+  }
+  for (const rec of records) {
+    if (rec.id && rec.stock > 0 && rec.wholesalePrice > 0) {
+      liveSupplierCache.set(rec.id, { record: rec, expiresAt: now + LIVE_SUPPLIER_CACHE_TTL_MS });
+    }
+  }
+}
+
+function getCachedLiveSupplierRecord(productId: string): InventoryRecord | null {
+  const entry = liveSupplierCache.get(productId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    liveSupplierCache.delete(productId);
+    return null;
+  }
+  return entry.record;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPasswordHash(password: string, storedHash: string): boolean {
+  const [salt, keyHex] = storedHash.split(':');
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const stored = Buffer.from(keyHex, 'hex');
+  if (derived.length !== stored.length) return false;
+  return crypto.timingSafeEqual(derived, stored);
+}
+
+function safeEqualText(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function maskSecret(secret: string): string {
+  if (!secret) return '';
+  if (secret.length <= 4) return '••••';
+  return `••••••••${secret.slice(-4)}`;
+}
+
+export function normalizePhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length === 10 && digits.startsWith('0')) return `38${digits}`;
+  return digits;
+}
+
+function defaultAdminAccounts(): AdminAccountRecord[] {
+  return [
+    {
+      id: 'tetiana',
+      displayName: 'Тетяна',
+      login: 'Тетяна',
+      passwordHash: hashPassword('admin123'),
+    },
+    {
+      id: 'andriy',
+      displayName: 'Андрій',
+      login: 'Андрій',
+      passwordHash: hashPassword('admin123'),
+    },
+  ];
+}
+
+function createInitialDb(): ServerDb {
+  return {
+    adminAccounts: defaultAdminAccounts(),
+    customers: [],
+    markupPercent: 0,
+    storeSheetScriptUrl: '',
+    storeSheetLastPush: null,
+    warehouseScriptUrl: '',
+    warehouseLastSync: null,
+    uniqueTradeApiUrl: '',
+    uniqueTradeLogin: '',
+    uniqueTradeApiKey: '',
+    uniqueTradeMode: 'demo',
+    autonovaAuthUrl: 'https://autonovad.ua',
+    autonovaCatalogUrl: 'https://autonovad.ua',
+    autonovaLogin: '',
+    autonovaPassword: '',
+    autonovaClientId: '',
+    autotechnicsCsvUpdatedAt: null,
+    autotechnicsCsvFilename: null,
+    autotechnicsItems: [],
+    warehouseItems: [],
+    warehousePhotos: {},
+    orders: [],
+    nextOrderNumber: 1001,
+    storefront: DEFAULT_STOREFRONT,
+  };
+}
+
+let cachedDb: ServerDb | null = null;
+
+function ensureDir() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+  } catch {
+    // Ephemeral filesystem fallback
+  }
+}
+
+export function getDb(): ServerDb {
+  if (cachedDb) return cachedDb;
+  ensureDir();
+  try {
+    if (fs.existsSync(DB_PATH)) {
+      const raw = fs.readFileSync(DB_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<ServerDb>;
+      const base = createInitialDb();
+      cachedDb = {
+        ...base,
+        ...parsed,
+        adminAccounts:
+          Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length === 2
+            ? parsed.adminAccounts
+            : base.adminAccounts,
+        customers: Array.isArray(parsed.customers) ? parsed.customers : [],
+        orders: Array.isArray(parsed.orders)
+          ? parsed.orders.filter((o) => o && o.id !== 'ord-seed-1041')
+          : [],
+        warehousePhotos:
+          parsed.warehousePhotos && typeof parsed.warehousePhotos === 'object' && !Array.isArray(parsed.warehousePhotos)
+            ? parsed.warehousePhotos
+            : {},
+        storefront: {
+          ...DEFAULT_STOREFRONT,
+          ...(parsed.storefront || {}),
+        },
+      };
+      return cachedDb;
+    }
+  } catch {
+    // Fall back to fresh DB
+  }
+  cachedDb = createInitialDb();
+  saveDb(cachedDb);
+  return cachedDb;
+}
+
+export function saveDb(db: ServerDb): void {
+  cachedDb = db;
+  ensureDir();
+  try {
+    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+  } catch {
+    // Ignore write failure on read-only environments
+  }
+}
+
+/* ===========================
+ * ADMIN AUTH (Tetiana & Andriy ONLY)
+ * =========================== */
+
+function signToken(claims: Record<string, unknown>, ttlMs: number): string {
+  const payload = Buffer.from(JSON.stringify({ ...claims, exp: Date.now() + ttlMs }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function parseToken(authHeader?: string): Record<string, unknown> | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const [payload, sig] = token.split('.');
+  if (!payload || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  if (!safeEqualText(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
+    if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function authenticateAdmin(
+  login: string,
+  password: string
+): { ok: true; token: string; admin: AdminAccountPublic } | { ok: false; error: string } {
+  const db = getDb();
+  const normalizedLogin = login.trim().toLowerCase();
+  if (!normalizedLogin || !password) {
+    return { ok: false, error: 'Вкажіть логін та пароль.' };
+  }
+  const account = db.adminAccounts.find(
+    (a) =>
+      a.login.trim().toLowerCase() === normalizedLogin ||
+      a.displayName.trim().toLowerCase() === normalizedLogin ||
+      a.id === normalizedLogin
+  );
+  if (!account || !verifyPasswordHash(password, account.passwordHash)) {
+    return { ok: false, error: 'Невірний логін або пароль.' };
+  }
+  const token = signToken({ role: 'admin', adminId: account.id }, 1000 * 60 * 60 * 12);
+  return {
+    ok: true,
+    token,
+    admin: { id: account.id, displayName: account.displayName, login: account.login },
+  };
+}
+
+export function verifyAdminToken(authHeader?: string): AdminAccountPublic | null {
+  const claims = parseToken(authHeader);
+  if (!claims || claims.role !== 'admin') return null;
+  const db = getDb();
+  const account = db.adminAccounts.find((a) => a.id === claims.adminId);
+  if (!account) return null;
+  return { id: account.id, displayName: account.displayName, login: account.login };
+}
+
+export async function updateAdminAccountCredentials(params: {
+  actingAdminId: AdminAccountId;
+  confirmPassword: string;
+  newLogin: string;
+  newPassword?: string;
+}): Promise<
+  | { ok: true; account: AdminAccountPublic; sheetSynced: boolean }
+  | { ok: false; error: string }
+> {
+  const db = getDb();
+  const actor = db.adminAccounts.find((a) => a.id === params.actingAdminId);
+  if (!actor || !verifyPasswordHash(params.confirmPassword, actor.passwordHash)) {
+    return { ok: false, error: 'Невірний ваш поточний пароль для підтвердження.' };
+  }
+  const cleanLogin = params.newLogin.trim();
+  if (cleanLogin.length < 2) {
+    return { ok: false, error: 'Логін має містити щонайменше 2 символи.' };
+  }
+  if (cleanLogin.length > 64) {
+    return { ok: false, error: 'Логін занадто довгий (максимум 64 символи).' };
+  }
+  const duplicate = db.adminAccounts.find(
+    (a) => a.id !== actor.id && a.login.trim().toLowerCase() === cleanLogin.toLowerCase()
+  );
+  if (duplicate) {
+    return { ok: false, error: 'Такий логін уже використовується іншим адміністратором.' };
+  }
+  const passwordChanged = Boolean(params.newPassword && params.newPassword.trim().length > 0);
+  if (passwordChanged) {
+    const trimmedPassword = params.newPassword!.trim();
+    if (trimmedPassword.length < 6) {
+      return { ok: false, error: 'Новий пароль має містити щонайменше 6 символів.' };
+    }
+    if (trimmedPassword.length > 128) {
+      return { ok: false, error: 'Новий пароль занадто довгий (максимум 128 символів).' };
+    }
+    actor.passwordHash = hashPassword(trimmedPassword);
+  }
+  actor.login = cleanLogin;
+  saveDb(db);
+
+  // Sync only this administrator's updated credentials (password kept hashed) to the store Google Sheet
+  let sheetSynced = false;
+  if (db.storeSheetScriptUrl) {
+    try {
+      const sheetRes = await pushToStoreSheet(db.storeSheetScriptUrl, {
+        action: 'admin_account_updated',
+        data: {
+          tab: 'Налаштування',
+          adminId: actor.id,
+          displayName: actor.displayName,
+          login: actor.login,
+          passwordHash: actor.passwordHash,
+          passwordUpdated: passwordChanged,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      if (sheetRes.ok) {
+        sheetSynced = true;
+        const cur = getDb();
+        cur.storeSheetLastPush = new Date().toISOString();
+        saveDb(cur);
+      }
+    } catch {
+      sheetSynced = false;
+    }
+  }
+
+  return {
+    ok: true,
+    account: { id: actor.id, displayName: actor.displayName, login: actor.login },
+    sheetSynced,
+  };
+}
+
+/* ===========================
+ * CUSTOMER AUTH & CABINET
+ * =========================== */
+
+function toCustomerProfile(rec: CustomerRecord): CustomerProfile {
+  return {
+    id: rec.id,
+    firstName: rec.firstName,
+    lastName: rec.lastName,
+    phone: rec.phone,
+    createdAt: rec.createdAt,
+    savedDelivery: rec.savedDelivery,
+  };
+}
+
+export async function registerCustomer(params: {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  password: string;
+}): Promise<{ ok: true; token: string; customer: CustomerProfile } | { ok: false; error: string }> {
+  const firstName = params.firstName.trim();
+  const lastName = params.lastName.trim();
+  const phone = params.phone.trim();
+  const normPhone = normalizePhone(phone);
+  const password = params.password;
+
+  if (firstName.length < 2) return { ok: false, error: 'Вкажіть імʼя (мінімум 2 символи).' };
+  if (lastName.length < 2) return { ok: false, error: 'Вкажіть прізвище (мінімум 2 символи).' };
+  if (normPhone.length < 10) return { ok: false, error: 'Вкажіть коректний номер телефону.' };
+  if (password.length < 6) return { ok: false, error: 'Пароль має містити щонайменше 6 символів.' };
+
+  const db = getDb();
+  if (db.customers.some((c) => c.normalizedPhone === normPhone)) {
+    return {
+      ok: false,
+      error: 'Покупець із таким номером телефону вже зареєстрований. Перейдіть на вкладку «Вхід».',
+    };
+  }
+
+  const record: CustomerRecord = {
+    id: `cust-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    firstName,
+    lastName,
+    phone,
+    normalizedPhone: normPhone,
+    passwordHash: hashPassword(password),
+    createdAt: new Date().toISOString(),
+    savedDelivery: {
+      deliveryMethod: 'nova-poshta',
+      city: '',
+      postalIndex: '',
+      branch: '',
+    },
+  };
+
+  db.customers.unshift(record);
+  saveDb(db);
+
+  // Sync newly registered customer to the store's Google Sheet asynchronously
+  if (db.storeSheetScriptUrl) {
+    pushToStoreSheet(db.storeSheetScriptUrl, {
+      action: 'customer_registered',
+      data: {
+        id: record.id,
+        firstName: record.firstName,
+        lastName: record.lastName,
+        phone: record.phone,
+        createdAt: record.createdAt,
+      },
+    })
+      .then((res) => {
+        if (res.ok) {
+          const cur = getDb();
+          cur.storeSheetLastPush = new Date().toISOString();
+          saveDb(cur);
+        }
+      })
+      .catch(() => {});
+  }
+
+  const token = signToken({ role: 'customer', customerId: record.id }, 1000 * 60 * 60 * 24 * 30);
+  return { ok: true, token, customer: toCustomerProfile(record) };
+}
+
+export function loginCustomer(params: {
+  phone: string;
+  password: string;
+}): { ok: true; token: string; customer: CustomerProfile } | { ok: false; error: string } {
+  const normPhone = normalizePhone(params.phone || '');
+  if (normPhone.length < 9 || !params.password) {
+    return { ok: false, error: 'Вкажіть номер телефону та пароль.' };
+  }
+  const db = getDb();
+  const record = db.customers.find((c) => c.normalizedPhone === normPhone);
+  if (!record || !verifyPasswordHash(params.password, record.passwordHash)) {
+    return { ok: false, error: 'Невірний номер телефону або пароль.' };
+  }
+  const token = signToken({ role: 'customer', customerId: record.id }, 1000 * 60 * 60 * 24 * 30);
+  return { ok: true, token, customer: toCustomerProfile(record) };
+}
+
+export function verifyCustomerToken(authHeader?: string): CustomerRecord | null {
+  const claims = parseToken(authHeader);
+  if (!claims || claims.role !== 'customer') return null;
+  const db = getDb();
+  return db.customers.find((c) => c.id === claims.customerId) ?? null;
+}
+
+export function updateCustomerProfile(
+  customerId: string,
+  updates: {
+    firstName?: string;
+    lastName?: string;
+    savedDelivery?: Partial<CustomerDeliveryDefaults>;
+  }
+): CustomerProfile | null {
+  const db = getDb();
+  const record = db.customers.find((c) => c.id === customerId);
+  if (!record) return null;
+  if (typeof updates.firstName === 'string' && updates.firstName.trim().length >= 2) {
+    record.firstName = updates.firstName.trim().slice(0, 60);
+  }
+  if (typeof updates.lastName === 'string' && updates.lastName.trim().length >= 2) {
+    record.lastName = updates.lastName.trim().slice(0, 60);
+  }
+  if (updates.savedDelivery) {
+    const d = updates.savedDelivery;
+    const validMethods: DeliveryMethod[] = ['nova-poshta', 'ukrposhta', 'meest', 'pickup-cherkasy'];
+    record.savedDelivery = {
+      deliveryMethod:
+        d.deliveryMethod && validMethods.includes(d.deliveryMethod)
+          ? d.deliveryMethod
+          : record.savedDelivery.deliveryMethod,
+      city: typeof d.city === 'string' ? d.city.trim().slice(0, 80) : record.savedDelivery.city,
+      postalIndex:
+        typeof d.postalIndex === 'string'
+          ? d.postalIndex.trim().slice(0, 20)
+          : record.savedDelivery.postalIndex,
+      branch:
+        typeof d.branch === 'string' ? d.branch.trim().slice(0, 160) : record.savedDelivery.branch,
+    };
+  }
+  saveDb(db);
+  return toCustomerProfile(record);
+}
+
+export function getCustomerOrders(customerId: string): CustomerOrderSummary[] {
+  const db = getDb();
+  return db.orders
+    .filter((o) => o.customerId === customerId)
+    .map((o) => ({
+      id: o.id,
+      number: o.number,
+      createdAt: o.createdAt,
+      status: o.status,
+      deliveryMethod: o.deliveryMethod,
+      city: o.city,
+      postalIndex: o.postalIndex || '',
+      branch: o.novaPoshtaBranch,
+      paymentMethod: o.paymentMethod,
+      vin: o.vin || '',
+      vehicleLabel: o.vehicleLabel || '',
+      total: o.totalRetail,
+      items: o.items.map((it) => ({
+        sku: it.sku,
+        brand: it.brand,
+        title: it.title,
+        quantity: it.quantity,
+        price: it.retailPrice,
+        deliveryLabel: it.deliveryLabel,
+      })),
+    }));
+}
+
+export function getCustomerProfilePublic(record: CustomerRecord): CustomerProfile {
+  return toCustomerProfile(record);
+}
+
+/* ===========================
+ * CATALOG & SEARCH
+ * =========================== */
+
+export function calculateRetailPrice(rec: InventoryRecord, markupPercent: number): number {
+  if (rec.source === 'Наш склад') {
+    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice);
+    return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+  }
+  return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+}
+
+export function normalizePhotoKey(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function isSafePhotoValue(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 850_000) return false;
+  if (trimmed.startsWith('data:')) {
+    return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
+  }
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function resolveWarehousePhoto(
+  rec: InventoryRecord,
+  warehousePhotos: Record<string, string>
+): string | undefined {
+  const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : '';
+  const idKey = rec.id ? normalizePhotoKey(rec.id) : '';
+  if (skuKey && Object.prototype.hasOwnProperty.call(warehousePhotos, skuKey)) {
+    const val = warehousePhotos[skuKey].trim();
+    return val || undefined;
+  }
+  if (idKey && Object.prototype.hasOwnProperty.call(warehousePhotos, idKey)) {
+    const val = warehousePhotos[idKey].trim();
+    return val || undefined;
+  }
+  return rec.image?.trim() || undefined;
+}
+
+export function applyStoredPhotosToSyncedWarehouse(
+  items: InventoryRecord[],
+  warehousePhotos: Record<string, string>
+): InventoryRecord[] {
+  return items.map((rec) => {
+    const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : '';
+    const idKey = rec.id ? normalizePhotoKey(rec.id) : '';
+    const hasCustomSku = skuKey && Object.prototype.hasOwnProperty.call(warehousePhotos, skuKey);
+    const hasCustomId = idKey && Object.prototype.hasOwnProperty.call(warehousePhotos, idKey);
+    if (hasCustomSku || hasCustomId) {
+      const val = (hasCustomSku ? warehousePhotos[skuKey] : warehousePhotos[idKey]).trim();
+      return { ...rec, image: val || undefined };
+    }
+    return rec;
+  });
+}
+
+export function getAdminWarehouseItems(): AdminWarehouseItem[] {
+  const db = getDb();
+  return db.warehouseItems.map((rec) => {
+    const price = calculateRetailPrice(rec, db.markupPercent);
+    const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : '';
+    const idKey = rec.id ? normalizePhotoKey(rec.id) : '';
+    const hasCustomSku = skuKey && Object.prototype.hasOwnProperty.call(db.warehousePhotos, skuKey);
+    const hasCustomId = idKey && Object.prototype.hasOwnProperty.call(db.warehousePhotos, idKey);
+    const customPhotoUrl = hasCustomSku
+      ? db.warehousePhotos[skuKey].trim()
+      : hasCustomId
+        ? db.warehousePhotos[idKey].trim()
+        : '';
+    const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || '';
+    const baseSalePrice =
+      rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
+    const discountPercent =
+      rec.discountPercent && rec.discountPercent > 0
+        ? Math.round(rec.discountPercent)
+        : baseSalePrice && baseSalePrice > price
+          ? Math.round(((baseSalePrice - price) / baseSalePrice) * 100)
+          : undefined;
+
+    return {
+      id: rec.id,
+      sku: rec.sku,
+      brand: rec.brand,
+      title: rec.title,
+      stock: rec.stock,
+      price,
+      baseSalePrice,
+      discountPercent,
+      discountTitle: rec.discountTitle,
+      sourceImageUrl: rec.image || '',
+      customPhotoUrl,
+      effectivePhotoUrl,
+    };
+  });
+}
+
+export function setWarehouseItemPhoto(params: {
+  id: string;
+  sku: string;
+  photoUrl: string;
+}): { ok: true; items: AdminWarehouseItem[] } | { ok: false; error: string } {
+  const trimmed = (params.photoUrl || '').trim();
+  if (!isSafePhotoValue(trimmed)) {
+    return {
+      ok: false,
+      error: 'Некоректне фото. Вкажіть пряме посилання http(s):// або завантажте JPEG/PNG/WebP до 600×600 px.',
+    };
+  }
+  const db = getDb();
+  const skuKey = params.sku ? normalizePhotoKey(params.sku) : '';
+  const idKey = params.id ? normalizePhotoKey(params.id) : '';
+  if (!skuKey && !idKey) {
+    return { ok: false, error: 'Не вказано артикул або ID товару.' };
+  }
+
+  const target = db.warehouseItems.find(
+    (r) =>
+      (idKey && normalizePhotoKey(r.id) === idKey) ||
+      (skuKey && normalizePhotoKey(r.sku) === skuKey)
+  );
+  if (!target) {
+    return { ok: false, error: 'Товар не знайдено на складі СТО.' };
+  }
+
+  const nextPhotos = { ...db.warehousePhotos };
+  const targetSkuKey = target.sku ? normalizePhotoKey(target.sku) : '';
+  const targetIdKey = target.id ? normalizePhotoKey(target.id) : '';
+  if (targetSkuKey) nextPhotos[targetSkuKey] = trimmed;
+  if (targetIdKey) nextPhotos[targetIdKey] = trimmed;
+  db.warehousePhotos = nextPhotos;
+
+  target.image = trimmed || undefined;
+  saveDb(db);
+
+  return { ok: true, items: getAdminWarehouseItems() };
+}
+
+export function getSheetSafeWarehousePhotos(): Record<string, string> {
+  const db = getDb();
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(db.warehousePhotos)) {
+    if (value && /^https?:\/\//i.test(value)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicProduct {
+  const db = getDb();
+  const inWarehouseNow = rec.source === 'Наш склад' && rec.stock > 0;
+  const label = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
+  const price = calculateRetailPrice(rec, markupPercent);
+  const baseSalePrice =
+    rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
+  const discountPercent =
+    rec.discountPercent && rec.discountPercent > 0
+      ? Math.round(rec.discountPercent)
+      : baseSalePrice && baseSalePrice > price
+        ? Math.round(((baseSalePrice - price) / baseSalePrice) * 100)
+        : undefined;
+  const image =
+    rec.source === 'Наш склад'
+      ? resolveWarehousePhoto(rec, db.warehousePhotos)
+      : rec.image?.trim() || undefined;
+  return {
+    id: rec.id,
+    sku: rec.sku,
+    oem: rec.oem,
+    brand: rec.brand,
+    title: rec.title,
+    categoryId: rec.categoryId,
+    price,
+    baseSalePrice,
+    discountPercent,
+    discountTitle: rec.discountTitle,
+    currency: 'UAH',
+    inWarehouseNow,
+    availabilityLabel: inWarehouseNow ? 'В наявності · Відправка сьогодні' : label,
+    deliveryLabel: label,
+    deliveryDaysMin: inWarehouseNow ? 0 : rec.deliveryDaysMin,
+    deliveryDaysMax: inWarehouseNow ? 0 : rec.deliveryDaysMax,
+    compatibility: rec.compatibility,
+    description: rec.description,
+    specs: rec.specs,
+    image,
+  };
+}
+
+function normalizeSearchToken(s: string): string {
+  return s.toLowerCase().replace(/[\s\-_.\/]+/g, '');
+}
+
+const QUERY_SYNONYMS: Record<string, string[]> = {
+  'ізоляційна': ['ізолента', 'ізоляційн', 'термоусадка', 'гофра'],
+  'стрічка': ['ізолента', 'стрічк'],
+  'автолампа': ['лампа', 'автоламп', 'lamp', 'bulb', 'h7', 'h4', 'w5w'],
+  'led-лампи': ['led', 'світлодіод'],
+  '3d-деталь': ['3d', 'друк', 'кліпс', 'кріплен'],
+  'кліпса': ['кліпс', 'пістон'],
+  'фільтр': ['фільтр', 'filter'],
+  'масляний': ['маслян', 'оливн', 'oil'],
+  'повітряний': ['повітрян', 'air'],
+  'свічка': ['свічк', 'spark'],
+  'котушка': ['котушк', 'ignition', 'coil'],
+  'ремінь': ['ремін', 'ремен', 'belt'],
+  'помпа': ['помп', 'насос'],
+  'амортизатор': ['амортизатор', 'стійк'],
+  'важіль': ['важіл', 'важел', 'ричаг'],
+  'підшипник': ['підшипник', 'ступиц'],
+  'тяга': ['тяг', 'наконечник'],
+  'колодки': ['колодк', 'колодки'],
+  'гальмівні': ['гальмівн', 'тормозн'],
+  'гальмівний': ['гальмівн', 'тормозн'],
+  'супорт': ['супорт', 'суппорт'],
+  'роз\'єм': ['роз\'єм', 'разъем', 'розєм', 'клем', 'коннектор'],
+  'обігрівач': ['обігрівач', 'отопител', 'пічк', 'актуатор', 'заслонк'],
+  'дзеркало': ['дзеркал', 'шестерн'],
+};
+
+const CATEGORY_SUPPLIER_SEED: Record<CategoryId, string> = {
+  'engine-service': 'фільтр',
+  'suspension-steering': 'амортизатор',
+  'brake-system': 'колодки',
+  'electrics-lighting': 'датчик',
+  'cooling-heating': 'термостат',
+  'oils-chemicals-batteries': 'олива',
+};
+
+function expandQueryWordVariants(word: string): string[] {
+  const variants = new Set<string>([word]);
+  if (QUERY_SYNONYMS[word]) {
+    QUERY_SYNONYMS[word].forEach((s) => variants.add(s));
+  }
+  // Handle basic Ukrainian singular/plural/gender endings (internal matching only)
+  const stripped = word.replace(/(ами|ями|ого|ої|ими|іми|ний|ній|на|не|ні|а|и|і|о|у|е|ю|я|ь)$/u, '');
+  if (stripped.length >= 4) {
+    variants.add(stripped);
+  }
+  return Array.from(variants);
+}
+
+function matchesQuery(rec: InventoryRecord, q: string, brandHints: string[]): boolean {
+  const trimmed = q.trim().toLowerCase();
+  if (!trimmed) return true;
+  const normQ = normalizeSearchToken(trimmed);
+  const fields = [rec.sku, rec.oem, rec.brand, rec.title, rec.description, ...rec.compatibility];
+  const combinedLower = fields.join(' ').toLowerCase();
+  if (combinedLower.includes(trimmed)) return true;
+
+  const normSku = normalizeSearchToken(rec.sku);
+  const normOem = normalizeSearchToken(rec.oem);
+  if (normQ.length >= 3 && (normSku.includes(normQ) || normOem.includes(normQ))) {
+    return true;
+  }
+
+  // Handle hyphenated queries like "LED-лампи" or "3D-деталь"
+  const rawWords = trimmed.split(/\s+/).filter((w) => w.length >= 2);
+  if (rawWords.length > 0) {
+    const allMatch = rawWords.every((w) =>
+      expandQueryWordVariants(w).some((v) => combinedLower.includes(v))
+    );
+    if (allMatch) return true;
+  }
+
+  if (brandHints.length > 0) {
+    return brandHints.some((b) => combinedLower.includes(b.toLowerCase()));
+  }
+  return false;
+}
+
+function dedupeKey(rec: InventoryRecord): string {
+  return `${normalizeSearchToken(rec.oem)}|${normalizeSearchToken(rec.sku)}`;
+}
+
+async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
+  const db = getDb();
+  const pool: InventoryRecord[] = [];
+
+  if (db.autotechnicsItems.length > 0) {
+    pool.push(...db.autotechnicsItems.filter((r) => r.stock > 0 && r.wholesalePrice > 0));
+  }
+
+  const liveRequests: Array<Promise<InventoryRecord[]>> = [];
+  if (query.trim().length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiUrl && db.uniqueTradeApiKey) {
+    liveRequests.push(
+      queryUniqueTradeApi({
+        apiUrl: db.uniqueTradeApiUrl,
+        login: db.uniqueTradeLogin,
+        apiKey: db.uniqueTradeApiKey,
+        mode: db.uniqueTradeMode,
+        query,
+      }).catch(() => [])
+    );
+  }
+  if (query.trim().length >= 3 && db.autonovaCatalogUrl && db.autonovaLogin && db.autonovaPassword) {
+    liveRequests.push(
+      queryAutonovaApi({
+        authUrl: db.autonovaAuthUrl,
+        catalogUrl: db.autonovaCatalogUrl,
+        login: db.autonovaLogin,
+        password: db.autonovaPassword,
+        clientId: db.autonovaClientId,
+        query,
+      }).catch(() => [])
+    );
+  }
+  if (liveRequests.length > 0) {
+    const resolved = await Promise.all(liveRequests);
+    resolved.forEach((list) => {
+      const valid = list.filter((r) => r.stock > 0 && r.wholesalePrice > 0);
+      cacheLiveSupplierRecords(valid);
+      pool.push(...valid);
+    });
+  }
+
+  return pool;
+}
+
+export function getActiveWarehouseGroups(): {
+  groups: DynamicCatalogGroup[];
+  totalInStock: number;
+} {
+  const db = getDb();
+  const inStock = db.warehouseItems.filter(
+    (rec) => rec.stock > 0 && calculateRetailPrice(rec, db.markupPercent) > 0
+  );
+  return {
+    groups: buildDynamicCatalogGroups(inStock),
+    totalInStock: inStock.length,
+  };
+}
+
+export async function searchCatalog(options: {
+  query?: string;
+  categoryId?: CategoryId | 'all';
+  group?: WarehouseGroupId | 'all';
+}): Promise<{
+  items: PublicProduct[];
+  vinInfo: ReturnType<typeof decodeVin> | null;
+}> {
+  const db = getDb();
+  const query = (options.query || '').trim();
+  const categoryId = options.categoryId && options.categoryId !== 'all' ? options.categoryId : null;
+  const activeGroup =
+    options.group &&
+    options.group !== 'all' &&
+    WAREHOUSE_GROUP_ORDER.includes(options.group)
+      ? options.group
+      : null;
+
+  let vinInfo: ReturnType<typeof decodeVin> | null = null;
+  let effectiveQuery = query;
+  let brandHints: string[] = [];
+  const isPureVinQuery = Boolean(query && isLikelyVin(query));
+
+  if (isPureVinQuery) {
+    vinInfo = await decodeVinAsync(query);
+    if (vinInfo.valid && vinInfo.brandsMatched.length > 0) {
+      brandHints = vinInfo.brandsMatched;
+      effectiveQuery = vinInfo.brandsMatched[0];
+    } else {
+      effectiveQuery = '';
+    }
+  }
+
+  const matchesFilter = (rec: InventoryRecord) => {
+    if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) return false;
+    if (categoryId && rec.categoryId !== categoryId) return false;
+    if (!query) return true;
+    if (isPureVinQuery && brandHints.length === 0) return true;
+    return matchesQuery(rec, isPureVinQuery ? effectiveQuery : query, brandHints);
+  };
+
+  let warehouseMatches = db.warehouseItems.filter(
+    (rec) => rec.stock > 0 && calculateRetailPrice(rec, db.markupPercent) > 0 && matchesFilter(rec)
+  );
+
+  // For pure 17-char VIN searches, keep showing real in-stock STO warehouse items if no brand-specific match exists
+  if (isPureVinQuery && warehouseMatches.length === 0) {
+    warehouseMatches = db.warehouseItems.filter(
+      (rec) =>
+        rec.stock > 0 &&
+        calculateRetailPrice(rec, db.markupPercent) > 0 &&
+        (!categoryId || rec.categoryId === categoryId) &&
+        (!activeGroup || classifyWarehouseItemGroup(rec) === activeGroup)
+    );
+  }
+
+  // Homepage default view (!query && !categoryId && !activeGroup), dynamic warehouse group view (activeGroup && !query),
+  // OR pure VIN decode: display strictly real in-stock STO warehouse items without sending empty/raw VIN strings to supplier APIs.
+  if ((!query && !categoryId) || (activeGroup && !query) || isPureVinQuery) {
+    return {
+      items: warehouseMatches.map((r) => toPublicProduct(r, db.markupPercent)),
+      vinInfo,
+    };
+  }
+
+  const coveredKeys = new Set(warehouseMatches.map(dedupeKey));
+  const usedIds = new Set(warehouseMatches.map((r) => r.id));
+
+  // When browsing a category with no text query, pull supplier offers using a clean category seed keyword
+  const supplierSearchQuery = query || (categoryId ? CATEGORY_SUPPLIER_SEED[categoryId] : '');
+  const normalizedSupplierQuery =
+    supplierSearchQuery.toLowerCase() === 'led-лампи'
+      ? 'LED'
+      : supplierSearchQuery.toLowerCase() === '3d-деталь'
+        ? '3D'
+        : supplierSearchQuery;
+
+  const supplierPool = await getSupplierPool(normalizedSupplierQuery);
+  const supplierByKey = new Map<string, InventoryRecord>();
+
+  for (const rec of supplierPool) {
+    if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
+    if (!matchesFilter(rec)) continue;
+    const key = dedupeKey(rec);
+    if (coveredKeys.has(key)) continue;
+
+    const existing = supplierByKey.get(key);
+    if (!existing) {
+      supplierByKey.set(key, rec);
+    } else if (
+      rec.deliveryDaysMin < existing.deliveryDaysMin ||
+      (rec.deliveryDaysMin === existing.deliveryDaysMin && rec.wholesalePrice < existing.wholesalePrice)
+    ) {
+      supplierByKey.set(key, rec);
+    }
+  }
+
+  const supplierMatches = Array.from(supplierByKey.values())
+    .filter((r) => !usedIds.has(r.id))
+    .sort((a, b) => a.deliveryDaysMin - b.deliveryDaysMin || a.wholesalePrice - b.wholesalePrice);
+
+  return {
+    items: [
+      ...warehouseMatches.map((r) => toPublicProduct(r, db.markupPercent)),
+      ...supplierMatches.map((r) => toPublicProduct(r, db.markupPercent)),
+    ],
+    vinInfo,
+  };
+}
+
+export async function findAuthoritativeRecordById(productId: string): Promise<InventoryRecord | null> {
+  const db = getDb();
+  const wh = db.warehouseItems.find(
+    (r) => r.id === productId && r.stock > 0 && calculateRetailPrice(r, db.markupPercent) > 0
+  );
+  if (wh) return wh;
+  const csv = db.autotechnicsItems.find((r) => r.id === productId && r.stock > 0 && r.wholesalePrice > 0);
+  if (csv) return csv;
+  const cached = getCachedLiveSupplierRecord(productId);
+  if (cached) return cached;
+  return null;
+}
+
+export async function getPublicProductById(productId: string): Promise<PublicProduct | null> {
+  const db = getDb();
+  const rec = await findAuthoritativeRecordById(productId);
+  if (!rec) return null;
+  return toPublicProduct(rec, db.markupPercent);
+}
+
+/* ===========================
+ * ORDERS (linked to registered Customer + Google Sheet sync)
+ * =========================== */
+
+export async function createOrder(
+  payload: CreateOrderPayload,
+  customer: CustomerRecord
+): Promise<{ ok: true; order: OrderConfirmation; updatedCustomer: CustomerProfile } | { ok: false; error: string }> {
+  const name = (payload.customerName || `${customer.firstName} ${customer.lastName}`).trim();
+  const phone = (payload.customerPhone || customer.phone).trim();
+  if (name.length < 2) {
+    return { ok: false, error: 'Вкажіть імʼя та прізвище отримувача.' };
+  }
+  if (normalizePhone(phone).length < 9) {
+    return { ok: false, error: 'Вкажіть коректний номер телефону.' };
+  }
+  if (!Array.isArray(payload.items) || payload.items.length === 0) {
+    return { ok: false, error: 'Кошик порожній.' };
+  }
+
+  const validMethods: DeliveryMethod[] = ['nova-poshta', 'ukrposhta', 'meest', 'pickup-cherkasy'];
+  const deliveryMethod: DeliveryMethod = validMethods.includes(payload.deliveryMethod)
+    ? payload.deliveryMethod
+    : 'nova-poshta';
+
+  const city = (payload.city || '').trim();
+  const postalIndex = (payload.postalIndex || '').trim();
+  const branch = (payload.novaPoshtaBranch || '').trim();
+
+  if (deliveryMethod === 'nova-poshta' && (!city || !branch)) {
+    return { ok: false, error: 'Вкажіть місто та номер відділення або поштомату Нової Пошти.' };
+  }
+  if (deliveryMethod === 'ukrposhta' && (!city || !postalIndex || !branch)) {
+    return { ok: false, error: 'Для Укрпошти вкажіть місто, поштовий індекс та відділення.' };
+  }
+  if (deliveryMethod === 'meest' && (!city || !branch)) {
+    return { ok: false, error: 'Для Meest Пошта вкажіть місто та відділення.' };
+  }
+
+  const db = getDb();
+  const adminItems: AdminOrderItem[] = [];
+  let totalRetail = 0;
+  let totalWholesale = 0;
+
+  for (const item of payload.items) {
+    const qty = Math.floor(Number(item.quantity));
+    if (!item.productId || !Number.isFinite(qty) || qty < 1 || qty > 100) {
+      return { ok: false, error: 'Некоректна кількість товару в замовленні.' };
+    }
+    const rec = await findAuthoritativeRecordById(item.productId);
+    if (!rec) {
+      return { ok: false, error: 'Деякі позиції наразі недоступні для замовлення. Оновіть кошик.' };
+    }
+    const retailPrice = calculateRetailPrice(rec, db.markupPercent);
+    const inWarehouseNow = rec.source === 'Наш склад' && rec.stock > 0;
+    const deliveryLabel = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
+
+    adminItems.push({
+      productId: rec.id,
+      sku: rec.sku,
+      oem: rec.oem,
+      brand: rec.brand,
+      title: rec.title,
+      quantity: qty,
+      retailPrice,
+      wholesalePrice: rec.wholesalePrice,
+      source: rec.source,
+      deliveryLabel,
+    });
+    totalRetail += retailPrice * qty;
+    totalWholesale += rec.wholesalePrice * qty;
+  }
+
+  if (totalRetail < MIN_ORDER_AMOUNT) {
+    return {
+      ok: false,
+      error: `Мінімальна сума замовлення — ${formatPriceUAH(MIN_ORDER_AMOUNT)}. Додайте товарів ще на ${formatPriceUAH(MIN_ORDER_AMOUNT - totalRetail)}`,
+    };
+  }
+
+  const orderNumber = db.nextOrderNumber;
+  db.nextOrderNumber += 1;
+
+  const finalCity = deliveryMethod === 'pickup-cherkasy' ? db.storefront.city : city;
+  const finalBranch =
+    deliveryMethod === 'pickup-cherkasy' ? db.storefront.pickupAddress : branch;
+  const finalIndex = deliveryMethod === 'ukrposhta' ? postalIndex : '';
+
+  const normalizedVin = payload.vin ? normalizeVin(String(payload.vin)) : '';
+  const validVin = normalizedVin && isLikelyVin(normalizedVin) ? normalizedVin : '';
+  const vehicleLabel = typeof payload.vehicleLabel === 'string' ? payload.vehicleLabel.trim().slice(0, 160) : '';
+
+  const newOrder: AdminOrder = {
+    id: `ord-${Date.now()}-${orderNumber}`,
+    number: orderNumber,
+    createdAt: new Date().toISOString(),
+    status: 'awaiting_payment',
+    customerId: customer.id,
+    customerName: name,
+    customerPhone: phone,
+    deliveryMethod,
+    city: finalCity,
+    postalIndex: finalIndex,
+    novaPoshtaBranch: finalBranch,
+    paymentMethod: 'iban',
+    vin: validVin || undefined,
+    vehicleLabel: vehicleLabel || undefined,
+    comment: (payload.comment || '').trim().slice(0, 500),
+    items: adminItems,
+    totalRetail,
+    totalWholesale,
+    totalProfit: totalRetail - totalWholesale,
+  };
+
+  // Persist customer's delivery address for future orders
+  const custRef = db.customers.find((c) => c.id === customer.id);
+  if (custRef) {
+    custRef.savedDelivery = {
+      deliveryMethod,
+      city: deliveryMethod === 'pickup-cherkasy' ? custRef.savedDelivery.city : finalCity,
+      postalIndex: deliveryMethod === 'ukrposhta' ? finalIndex : custRef.savedDelivery.postalIndex,
+      branch: deliveryMethod === 'pickup-cherkasy' ? custRef.savedDelivery.branch : finalBranch,
+    };
+  }
+
+  db.orders.unshift(newOrder);
+  saveDb(db);
+
+  // Sync new order to the store's Google Sheet asynchronously
+  if (db.storeSheetScriptUrl) {
+    pushToStoreSheet(db.storeSheetScriptUrl, {
+      action: 'order_created',
+      data: {
+        number: newOrder.number,
+        createdAt: newOrder.createdAt,
+        customerName: newOrder.customerName,
+        customerPhone: newOrder.customerPhone,
+        deliveryMethod: newOrder.deliveryMethod,
+        city: newOrder.city,
+        postalIndex: newOrder.postalIndex,
+        branch: newOrder.novaPoshtaBranch,
+        paymentMethod: PAYMENT_METHOD_LABEL,
+        status: 'Очікує оплату',
+        paymentPurpose: `Оплата за автозапчастини, замовлення №${newOrder.number}`,
+        ibanRecipient: db.storefront.ibanRecipient,
+        ibanEdrpou: db.storefront.ibanEdrpou,
+        ibanCode: db.storefront.ibanCode,
+        vin: newOrder.vin || '',
+        vehicleLabel: newOrder.vehicleLabel || '',
+        comment: newOrder.comment,
+        totalRetail: newOrder.totalRetail,
+        totalWholesale: newOrder.totalWholesale,
+        totalProfit: newOrder.totalProfit,
+        items: newOrder.items,
+      },
+    })
+      .then((res) => {
+        if (res.ok) {
+          const cur = getDb();
+          cur.storeSheetLastPush = new Date().toISOString();
+          saveDb(cur);
+        }
+      })
+      .catch(() => {});
+  }
+
+  return {
+    ok: true,
+    updatedCustomer: toCustomerProfile(custRef || customer),
+    order: {
+      id: newOrder.id,
+      number: newOrder.number,
+      createdAt: newOrder.createdAt,
+      total: newOrder.totalRetail,
+      deliveryMethod: newOrder.deliveryMethod,
+      city: newOrder.city,
+      postalIndex: newOrder.postalIndex,
+      novaPoshtaBranch: newOrder.novaPoshtaBranch,
+      paymentMethod: newOrder.paymentMethod,
+      vin: newOrder.vin,
+      vehicleLabel: newOrder.vehicleLabel,
+      items: newOrder.items.map((it) => ({
+        sku: it.sku,
+        brand: it.brand,
+        title: it.title,
+        quantity: it.quantity,
+        price: it.retailPrice,
+        deliveryLabel: it.deliveryLabel,
+      })),
+      ibanRecipient: db.storefront.ibanRecipient,
+      ibanCode: db.storefront.ibanCode,
+      ibanEdrpou: db.storefront.ibanEdrpou,
+    },
+  };
+}
+
+export function getAdminSettingsResponse(actingAdminId: AdminAccountId): AdminSettingsResponse {
+  const db = getDb();
+  const actor = db.adminAccounts.find((a) => a.id === actingAdminId);
+  if (!actor) {
+    throw new Error('acting_admin_not_found');
+  }
+  return {
+    markupPercent: db.markupPercent,
+    storeSheetScriptUrl: db.storeSheetScriptUrl || '',
+    storeSheetLastPush: db.storeSheetLastPush || null,
+    warehouseScriptUrl: db.warehouseScriptUrl,
+    warehouseLastSync: db.warehouseLastSync,
+    warehouseItemCount: db.warehouseItems.length,
+    uniqueTradeApiUrl: db.uniqueTradeApiUrl,
+    uniqueTradeLogin: db.uniqueTradeLogin,
+    uniqueTradeHasKey: db.uniqueTradeApiKey.length > 0,
+    uniqueTradeKeyMasked: maskSecret(db.uniqueTradeApiKey),
+    uniqueTradeMode: db.uniqueTradeMode,
+    autonovaAuthUrl: db.autonovaAuthUrl || 'https://autonovad.ua',
+    autonovaCatalogUrl: db.autonovaCatalogUrl || 'https://autonovad.ua',
+    autonovaLogin: db.autonovaLogin,
+    autonovaHasPassword: db.autonovaPassword.length > 0,
+    autonovaPasswordMasked: maskSecret(db.autonovaPassword),
+    autonovaClientId: db.autonovaClientId,
+    autotechnicsCsvCount: db.autotechnicsItems.length,
+    autotechnicsCsvUpdatedAt: db.autotechnicsCsvUpdatedAt,
+    autotechnicsCsvFilename: db.autotechnicsCsvFilename,
+    storefront: db.storefront,
+    currentAdminAccount: {
+      id: actor.id,
+      displayName: actor.displayName,
+      login: actor.login,
+    },
+    customersCount: db.customers.length,
+  };
+}
+
+export function updateOrderStatus(orderId: string, status: OrderStatus): AdminOrder | null {
+  const db = getDb();
+  const allowed: OrderStatus[] = [
+    'awaiting_payment',
+    'new',
+    'processing',
+    'shipped',
+    'completed',
+    'cancelled',
+  ];
+  if (!allowed.includes(status)) return null;
+  const order = db.orders.find((o) => o.id === orderId);
+  if (!order) return null;
+  order.status = status;
+  saveDb(db);
+  return order;
+}
+
+export function deleteOrder(orderId: string): AdminOrder | null {
+  const db = getDb();
+  const idx = db.orders.findIndex((o) => o.id === orderId);
+  if (idx === -1) return null;
+  const [removed] = db.orders.splice(idx, 1);
+  saveDb(db);
+  return removed;
+}
+
+export function getSitemapProductEntries(): Array<{ id: string; sku: string; updatedAt: string }> {
+  const db = getDb();
+  const today = new Date().toISOString().split('T')[0];
+  const wh = db.warehouseItems.filter(
+    (r) => r.stock > 0 && calculateRetailPrice(r, db.markupPercent) > 0
+  );
+  const covered = new Set(wh.map(dedupeKey));
+  const csv = db.autotechnicsItems.filter(
+    (r) => r.stock > 0 && r.wholesalePrice > 0 && !covered.has(dedupeKey(r))
+  );
+  return [...wh, ...csv].map((r) => ({ id: r.id, sku: r.sku, updatedAt: today }));
+}
+
+export type { PartSource };

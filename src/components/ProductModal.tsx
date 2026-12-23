@@ -1,0 +1,152 @@
+import { Check, ShoppingCart, Truck, X } from 'lucide-react';
+import { CATEGORY_MAP, formatPriceUAH, getProductDiscountInfo, type PublicProduct } from '../types';
+import { ProductVisual } from './ProductVisual';
+
+interface ProductModalProps {
+  product: PublicProduct | null;
+  onClose: () => void;
+  onAddToCart: (product: PublicProduct) => void;
+}
+
+export function ProductModal({ product, onClose, onAddToCart }: ProductModalProps) {
+  if (!product) return null;
+
+  const category = CATEGORY_MAP[product.categoryId];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="product-modal-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-3xl bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
+          <div className="flex items-center gap-2 text-xs text-[#5B6472] min-w-0">
+            <span className="truncate">{category?.title}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-[#334155]">OEM {product.oem}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Закрити"
+            className="p-2 -mr-2 text-[#5B6472] hover:text-[#111827] hover:bg-[#F3F4F6] rounded-lg transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto grid grid-cols-1 md:grid-cols-12">
+          <div className="md:col-span-5 bg-[#EEF1F5] aspect-[4/3] md:aspect-auto md:min-h-[320px]">
+            <ProductVisual
+              image={product.image}
+              categoryId={product.categoryId}
+              alt={`${product.brand} ${product.title}`}
+            />
+          </div>
+
+          <div className="md:col-span-7 p-6 flex flex-col gap-5">
+            <div>
+              <p className="text-xs font-medium text-[#5B6472] tracking-wide mb-1">
+                {product.brand} <span aria-hidden="true">·</span>{' '}
+                <span className="font-mono">{product.sku}</span>
+              </p>
+              <h2
+                id="product-modal-title"
+                className="text-xl font-bold text-[#111827] leading-snug"
+              >
+                {product.title}
+              </h2>
+            </div>
+
+            <p className="text-sm text-[#4B5563] leading-relaxed">{product.description}</p>
+
+            {/* Contiguous purchase summary */}
+            {(() => {
+              const discount = getProductDiscountInfo(product);
+              return (
+                <div className="p-4 bg-[#F6F7F9] rounded-lg border border-[#E2E6EC] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    {discount.hasDiscount && (
+                      <div className="flex items-center gap-1.5 mb-1">
+                        {discount.oldPrice > 0 && (
+                          <span className="line-through text-slate-400 text-xs tabular-nums">
+                            {formatPriceUAH(discount.oldPrice)}
+                          </span>
+                        )}
+                        {discount.percent > 0 && (
+                          <span className="bg-red-600 text-white text-xs font-bold px-1.5 py-0.5 rounded leading-none tabular-nums">
+                            -{discount.percent}%
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div className="text-2xl font-bold text-[#111827] tabular-nums leading-tight">
+                      {formatPriceUAH(product.price)}
+                    </div>
+                    {discount.hasDiscount && discount.title && (
+                      <p className="text-xs font-medium text-red-600 mt-0.5">{discount.title}</p>
+                    )}
+                    <div
+                      className={`mt-1.5 inline-flex items-center gap-1.5 text-sm font-medium ${
+                        product.inWarehouseNow ? 'text-[#15803D]' : 'text-[#1D4ED8]'
+                      }`}
+                    >
+                  {product.inWarehouseNow ? (
+                    <Check className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <Truck className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{product.deliveryLabel}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onAddToCart(product);
+                  onClose();
+                }}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              >
+                <ShoppingCart className="w-4 h-4" />
+                <span>Додати в кошик</span>
+                  </button>
+                </div>
+              );
+            })()}
+
+            {/* Technical specifications */}
+            {Object.keys(product.specs).length > 0 && (
+              <div>
+                <h3 className="text-sm font-semibold text-[#111827] mb-2">Характеристики</h3>
+                <dl className="divide-y divide-[#E5E7EB] border-t border-b border-[#E5E7EB] text-sm">
+                  {Object.entries(product.specs).map(([key, value]) => (
+                    <div key={key} className="py-2 flex justify-between gap-4">
+                      <dt className="text-[#5B6472]">{key.replace(/_/g, ' ')}</dt>
+                      <dd className="text-[#111827] font-medium tabular-nums text-right">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
+
+            {/* Vehicle compatibility */}
+            {product.compatibility.length > 0 && (
+              <div>
+                <h3 className="text-sm font-semibold text-[#111827] mb-1.5">Сумісність</h3>
+                <p className="text-xs text-[#4B5563] leading-relaxed">
+                  {product.compatibility.join(' · ')}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

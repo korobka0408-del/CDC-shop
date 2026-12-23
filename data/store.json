@@ -1,0 +1,531 @@
+{
+  "adminAccounts": [
+    {
+      "id": "tetiana",
+      "displayName": "Тетяна",
+      "login": "tatka",
+      "passwordHash": "6b07ee79ff060da0f7bed4c6aafb72de:236f01f2b95373ab0f0c04151a6eb3d2192f5793cec579cddd7b37541477d7afbddc4d63ff4500e914187dd2c1d672b8fdb4de694f64536ab4dd9fa99f1f9d79"
+    },
+    {
+      "id": "andriy",
+      "displayName": "Андрій",
+      "login": "Андрій",
+      "passwordHash": "4313e5ded3a7232d6662634290598690:7c336dbf3964a5876bd6011a97585e214e1756e55c93206451237c62151118709df67a9726c3ccf65499586dd625f274e94c97d2ab5986dd40a383c6d5f6aa92"
+    }
+  ],
+  "customers": [],
+  "markupPercent": 10,
+  "storeSheetScriptUrl": "https://script.google.com/macros/s/AKfycby38Lov0oIP9LGRoXT-0GN4a3CBEOyYN-ovmB8ZJyXkwSilgEZgFqrMPmcXiJ5nt3bNlg/exec",
+  "storeSheetLastPush": null,
+  "warehouseScriptUrl": "https://script.google.com/macros/s/AKfycbyj9geDYxVQvG--ExVEbzxaoWshFrhRownWI4-dHhIrLjwnLN5ot_d6Zryfnorh8Kg6Kg/exec",
+  "warehouseLastSync": "2026-12-23T11:13:21.712Z",
+  "uniqueTradeApiUrl": "https://utr.ua",
+  "uniqueTradeLogin": "autoslesargbo@gmail.com",
+  "uniqueTradeApiKey": "cdc022023",
+  "uniqueTradeMode": "live",
+  "autonovaAuthUrl": "https://autonovad.ua",
+  "autonovaCatalogUrl": "https://autonovad.ua",
+  "autonovaLogin": "korobka.andrei",
+  "autonovaPassword": "rI5ccE3agG0tlF1",
+  "autonovaClientId": "80761",
+  "autotechnicsCsvUpdatedAt": null,
+  "autotechnicsCsvFilename": null,
+  "autotechnicsItems": [],
+  "warehouseItems": [
+    {
+      "id": "wh-wh-1797935663971-1-iqoj-0",
+      "sku": "OSR2825-2BL",
+      "oem": "OSR2825-2BL",
+      "brand": "Osram",
+      "title": "Автолампа Osram 5W 12V (к/т 2 шт)",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 36,
+      "retailPrice": 64,
+      "stock": 3,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Автолампа Osram 5W 12V (к/т 2 шт) (Osram). Артикул: OSR2825-2BL. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "OSR2825-2BL",
+        "OEM": "OSR2825-2BL",
+        "Виробник": "Osram",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      },
+      "image": "https://docs.google.com/drawings/d/1g_KfqHDICnFcd-Ko5toG1HTb6NIPem0U1cPHraGrntw/edit?usp=sharing"
+    },
+    {
+      "id": "wh-wh-1797763856976-7-yjpg-1",
+      "sku": "GS7Z19E616C",
+      "oem": "GS7Z19E616C",
+      "brand": "FORD",
+      "title": "Моторчик приводу заслонки обігрівача пічки (кондиціонер регулювання повітрям) Fo",
+      "categoryId": "cooling-heating",
+      "wholesalePrice": 3295,
+      "retailPrice": 3500,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Моторчик приводу заслонки обігрівача пічки (кондиціонер регулювання повітрям) Fo (FORD). Артикул: GS7Z19E616C. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "GS7Z19E616C",
+        "OEM": "GS7Z19E616C",
+        "Виробник": "FORD",
+        "Категорія": "Запчастини",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-1797763856975-5-foac-2",
+      "sku": "GS7Z19E616A",
+      "oem": "GS7Z19E616A",
+      "brand": "FORD",
+      "title": "Актуатор отопителя салона",
+      "categoryId": "engine-service",
+      "wholesalePrice": 1787,
+      "retailPrice": 2200,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Актуатор отопителя салона (FORD). Артикул: GS7Z19E616A. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "GS7Z19E616A",
+        "OEM": "GS7Z19E616A",
+        "Виробник": "FORD",
+        "Категорія": "Запчастини",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-1797362806690-09br1-3",
+      "sku": "202309560",
+      "oem": "202309560",
+      "brand": "Torssen",
+      "title": "Світлодіодні лампи TORSSEN X40W H11",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 1296,
+      "retailPrice": 2959,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Світлодіодні лампи TORSSEN X40W H11 (Torssen). Артикул: 202309560. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "202309560",
+        "OEM": "202309560",
+        "Виробник": "Torssen",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      }
+    },
+    {
+      "id": "wh-wh-1797337264567-wxt86-4",
+      "sku": "202310587",
+      "oem": "202310587",
+      "brand": "Torssen",
+      "title": "Світлодіодні лампи LED SL-52 52W 10000Lm 5500K CANBUS H11",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 1342,
+      "retailPrice": 3552,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Світлодіодні лампи LED SL-52 52W 10000Lm 5500K CANBUS H11 (Torssen). Артикул: 202310587. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "202310587",
+        "OEM": "202310587",
+        "Виробник": "Torssen",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      }
+    },
+    {
+      "id": "wh-wh-1797333130768-zj5nh-5",
+      "sku": "022269",
+      "oem": "022269",
+      "brand": "Standard",
+      "title": "Запобіжник автомобільний Standard (ATO) 5А (бежевий)",
+      "categoryId": "engine-service",
+      "wholesalePrice": 2,
+      "retailPrice": 5,
+      "stock": 10,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник автомобільний Standard (ATO) 5А (бежевий) (Standard). Артикул: 022269. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "022269",
+        "OEM": "022269",
+        "Виробник": "Standard",
+        "Категорія": "Запобіжник",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-1797332907279-dqk40-6",
+      "sku": "P981",
+      "oem": "P981",
+      "brand": "Honda",
+      "title": "Роз'єм противотуманних ДХО фар Honda",
+      "categoryId": "engine-service",
+      "wholesalePrice": 34,
+      "retailPrice": 80,
+      "stock": 8,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Роз'єм противотуманних ДХО фар Honda (Honda). Артикул: P981. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "P981",
+        "OEM": "P981",
+        "Виробник": "Honda",
+        "Категорія": "Роз'єми та фішки",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-1797330023039-48zii-7",
+      "sku": "202309219",
+      "oem": "202309219",
+      "brand": "Geermax",
+      "title": "Світлодіодні лампи LED R2 55W 6000K CANBUS H8/H9/H11",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 972,
+      "retailPrice": 2442,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Світлодіодні лампи LED R2 55W 6000K CANBUS H8/H9/H11 (Geermax). Артикул: 202309219. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "202309219",
+        "OEM": "202309219",
+        "Виробник": "Geermax",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      }
+    },
+    {
+      "id": "wh-wh-1797329868584-vezxl-8",
+      "sku": "202309222",
+      "oem": "202309222",
+      "brand": "Geermax",
+      "title": "Світлодіодні лампи LED S-01 57W 6000K CANBUS H4/H19",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 1158,
+      "retailPrice": 2151,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Світлодіодні лампи LED S-01 57W 6000K CANBUS H4/H19 (Geermax). Артикул: 202309222. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "202309222",
+        "OEM": "202309222",
+        "Виробник": "Geermax",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      }
+    },
+    {
+      "id": "wh-wh-1797329567382-14esf-9",
+      "sku": "202310590",
+      "oem": "202310590",
+      "brand": "Torssen",
+      "title": "Світлодіодні лампи LED Torssen SL-52 52W 10000Lm 5500K H7",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 1342,
+      "retailPrice": 3500,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Світлодіодні лампи LED Torssen SL-52 52W 10000Lm 5500K H7 (Torssen). Артикул: 202310590. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "202310590",
+        "OEM": "202310590",
+        "Виробник": "Torssen",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      }
+    },
+    {
+      "id": "wh-wh-1797271425963-mgqv2-10",
+      "sku": "2000000000886",
+      "oem": "2000000000886",
+      "brand": "Geermax",
+      "title": "Світлодіодні лампи LED R2 55W 6000K CANBUS H7",
+      "categoryId": "electrics-lighting",
+      "wholesalePrice": 972,
+      "retailPrice": 2442,
+      "stock": 2,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Світлодіодні лампи LED R2 55W 6000K CANBUS H7 (Geermax). Артикул: 2000000000886. Одиниця виміру: комплект.",
+      "specs": {
+        "Артикул": "2000000000886",
+        "OEM": "2000000000886",
+        "Виробник": "Geermax",
+        "Категорія": "Світло",
+        "Одиниця": "комплект"
+      }
+    },
+    {
+      "id": "wh-wh-init-2-12",
+      "sku": "WH-INIT-2",
+      "oem": "WH-INIT-2",
+      "brand": "CDC",
+      "title": "Запобіжник стандарт 5A",
+      "categoryId": "engine-service",
+      "wholesalePrice": 5,
+      "retailPrice": 7,
+      "stock": 10,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник стандарт 5A (CDC). Артикул: WH-INIT-2. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "WH-INIT-2",
+        "OEM": "WH-INIT-2",
+        "Виробник": "CDC",
+        "Категорія": "Запобіжники",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-3-13",
+      "sku": "WH-INIT-3",
+      "oem": "WH-INIT-3",
+      "brand": "CDC",
+      "title": "Запобіжник стандарт 7,5A",
+      "categoryId": "engine-service",
+      "wholesalePrice": 5,
+      "retailPrice": 7,
+      "stock": 10,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник стандарт 7,5A (CDC). Артикул: WH-INIT-3. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "WH-INIT-3",
+        "OEM": "WH-INIT-3",
+        "Виробник": "CDC",
+        "Категорія": "Запобіжники",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-4-14",
+      "sku": "WH-INIT-4",
+      "oem": "WH-INIT-4",
+      "brand": "CDC",
+      "title": "Запобіжник стандарт 10A",
+      "categoryId": "engine-service",
+      "wholesalePrice": 3,
+      "retailPrice": 5,
+      "stock": 20,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник стандарт 10A (CDC). Артикул: WH-INIT-4. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "WH-INIT-4",
+        "OEM": "WH-INIT-4",
+        "Виробник": "CDC",
+        "Категорія": "Запобіжники",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-5-15",
+      "sku": "WH-INIT-5",
+      "oem": "WH-INIT-5",
+      "brand": "CDC",
+      "title": "Запобіжник стандарт 15A",
+      "categoryId": "engine-service",
+      "wholesalePrice": 2,
+      "retailPrice": 5,
+      "stock": 18,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник стандарт 15A (CDC). Артикул: WH-INIT-5. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "WH-INIT-5",
+        "OEM": "WH-INIT-5",
+        "Виробник": "CDC",
+        "Категорія": "Запобіжники",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-8-18",
+      "sku": "WH-INIT-8",
+      "oem": "WH-INIT-8",
+      "brand": "CDC",
+      "title": "Запобіжник стандарт 30A",
+      "categoryId": "engine-service",
+      "wholesalePrice": 3,
+      "retailPrice": 5,
+      "stock": 10,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник стандарт 30A (CDC). Артикул: WH-INIT-8. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "WH-INIT-8",
+        "OEM": "WH-INIT-8",
+        "Виробник": "CDC",
+        "Категорія": "Запобіжники",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-20-30",
+      "sku": "1879001030",
+      "oem": "1879001030",
+      "brand": "Hyundai",
+      "title": "Запобіжник Multi Fuse Hyundai Genuine Parts",
+      "categoryId": "engine-service",
+      "wholesalePrice": 2300,
+      "retailPrice": 2800,
+      "stock": 1,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Запобіжник Multi Fuse Hyundai Genuine Parts (Hyundai). Артикул: 1879001030. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "1879001030",
+        "OEM": "1879001030",
+        "Виробник": "Hyundai",
+        "Категорія": "Запобіжники",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-21-31",
+      "sku": "3C0853585",
+      "oem": "3C0853585",
+      "brand": "CDC",
+      "title": "Кліпса арки крила VW, AUDI, SEAT, SKODA",
+      "categoryId": "engine-service",
+      "wholesalePrice": 15,
+      "retailPrice": 20,
+      "stock": 7,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Кліпса арки крила VW, AUDI, SEAT, SKODA (CDC). Артикул: 3C0853585. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "3C0853585",
+        "OEM": "3C0853585",
+        "Виробник": "CDC",
+        "Категорія": "Кріплення та кліпси",
+        "Одиниця": "шт."
+      }
+    },
+    {
+      "id": "wh-wh-init-31-41",
+      "sku": "WH-INIT-31",
+      "oem": "WH-INIT-31",
+      "brand": "CDC",
+      "title": "Шестерня складання дзеркала",
+      "categoryId": "engine-service",
+      "wholesalePrice": 9,
+      "retailPrice": 350,
+      "stock": 2,
+      "deliveryDaysMin": 0,
+      "deliveryDaysMax": 0,
+      "source": "Наш склад",
+      "compatibility": [
+        "Універсальна / уточнюйте за VIN"
+      ],
+      "description": "Шестерня складання дзеркала (CDC). Артикул: WH-INIT-31. Одиниця виміру: шт..",
+      "specs": {
+        "Артикул": "WH-INIT-31",
+        "OEM": "WH-INIT-31",
+        "Виробник": "CDC",
+        "Категорія": "3D деталі",
+        "Одиниця": "шт."
+      }
+    }
+  ],
+  "orders": [],
+  "nextOrderNumber": 1001,
+  "storefront": {
+    "storeName": "Car Dream Custom",
+    "shortLogo": "CDC",
+    "logoUrl": "",
+    "phonePrimary": "+38 (068) 276-55-58",
+    "phoneSecondary": "+38 (099) 541-82-95",
+    "email": "velmora0606@gmail.com",
+    "city": "Черкаси",
+    "pickupAddress": "м. Черкаси, вул. Благовісна, 370",
+    "workHours": "Пн–Пт: 09:00–18:30 · Сб: 09:00–15:00",
+    "ibanRecipient": "ФОП Коробка Андрій Анатолійович",
+    "ibanCode": "UA723052990000026006030212070",
+    "ibanEdrpou": "3301814731",
+    "heroTitle": "Точний підбір автозапчастин за артикулом та VIN-кодом",
+    "heroSubtitle": "Власний склад СТО у Черкасах із відправкою в день замовлення та швидкою доставкою по всій Україні.",
+    "heroCta": "Знайти запчастину"
+  }
+}

@@ -1,0 +1,515 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AdminView } from './components/AdminView';
+import { CartDrawer } from './components/CartDrawer';
+import { CatalogDrawer, type CatalogDrawerSelection } from './components/CatalogDrawer';
+import { CustomerCabinetModal } from './components/CustomerCabinetModal';
+import { Header } from './components/Header';
+import { ProductModal } from './components/ProductModal';
+import { SeoHead } from './components/SeoHead';
+import { StorefrontView } from './components/StorefrontView';
+import {
+  CATEGORIES,
+  type ActiveVinVehicle,
+  type CartItem,
+  type CategoryId,
+  type CustomerOrderSummary,
+  type CustomerProfile,
+  type PublicProduct,
+  type StorefrontConfig,
+  type VinDecodeResult,
+} from './types';
+import { getShippingCutoffStatus } from './utils/shippingCutoff';
+import type { DynamicCatalogGroup, WarehouseGroupId } from './utils/dynamicCatalog';
+import {
+  hasForbiddenVinLetters,
+  isValidVinInput,
+  normalizeVinInput,
+  vinInfoToActiveVehicle,
+} from './utils/vinClient';
+
+const DEFAULT_CONFIG: StorefrontConfig = {
+  storeName: 'Car Dream Custom',
+  shortLogo: 'CDC',
+  logoUrl: '',
+  phonePrimary: '+38 (067) 412-88-30',
+  phoneSecondary: '+38 (093) 204-15-70',
+  email: 'sales@cardreamcustom.ua',
+  city: 'Черкаси',
+  pickupAddress: 'м. Черкаси, вул. Смілянська, 144/2',
+  workHours: 'Пн–Пт: 08:30–18:30 · Сб: 09:00–15:00',
+  ibanRecipient: 'ФОП Коробка Андрій Анатолійович',
+  ibanCode: 'UA723052990000026006030212070',
+  ibanEdrpou: '3301814731',
+  heroTitle: 'Точний підбір автозапчастин за артикулом та VIN-кодом',
+  heroSubtitle:
+    'Власний склад СТО у Черкасах із відправкою в день замовлення та швидкою доставкою по всій Україні.',
+  heroCta: 'Знайти запчастину',
+};
+
+const CART_STORAGE_KEY = 'cdc_cart_v1';
+const ACTIVE_VIN_STORAGE_KEY = 'cdc_active_vin_v1';
+
+function loadInitialCart(): CartItem[] {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CartItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadInitialActiveVin(): ActiveVinVehicle | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_VIN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ActiveVinVehicle;
+    if (!parsed || typeof parsed.vin !== 'string' || !isValidVinInput(parsed.vin)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export default function App() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [storefront, setStorefront] = useState<StorefrontConfig>(DEFAULT_CONFIG);
+  const [cutoff, setCutoff] = useState(() => getShippingCutoffStatus());
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<CategoryId | 'all'>('all');
+  const [selectedGroup, setSelectedGroup] = useState<WarehouseGroupId | 'all'>('all');
+  const [activeGroups, setActiveGroups] = useState<DynamicCatalogGroup[]>([]);
+  const [warehouseTotalInStock, setWarehouseTotalInStock] = useState(0);
+  const [activeHeading, setActiveHeading] = useState<string | null>(null);
+  const [activeQuickChips, setActiveQuickChips] = useState<Array<{ label: string; query: string }> | null>(null);
+  const [products, setProducts] = useState<PublicProduct[]>([]);
+  const [vinInfo, setVinInfo] = useState<VinDecodeResult | null>(null);
+  const [activeVin, setActiveVin] = useState<ActiveVinVehicle | null>(loadInitialActiveVin);
+  const [vinDecoding, setVinDecoding] = useState(false);
+  const [vinError, setVinError] = useState<string | null>(null);
+  const [vinPanelOpen, setVinPanelOpen] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [activeProduct, setActiveProduct] = useState<PublicProduct | null>(null);
+  const [cart, setCart] = useState<CartItem[]>(loadInitialCart);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+
+  // Customer session kept strictly in React memory
+  const [customerToken, setCustomerToken] = useState<string | null>(null);
+  const [customer, setCustomer] = useState<CustomerProfile | null>(null);
+  const [customerOrders, setCustomerOrders] = useState<CustomerOrderSummary[]>([]);
+  const [cabinetOpen, setCabinetOpen] = useState(false);
+
+  const [toast, setToast] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const vinInputRef = useRef<HTMLInputElement>(null);
+  const lastDecodedVinRef = useRef<string>('');
+  const toastTimerRef = useRef<number | null>(null);
+
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+
+  // Keep 16:00 shipping cutoff live
+  useEffect(() => {
+    const id = window.setInterval(() => setCutoff(getShippingCutoffStatus()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      if (activeVin) {
+        localStorage.setItem(ACTIVE_VIN_STORAGE_KEY, JSON.stringify(activeVin));
+      } else {
+        localStorage.removeItem(ACTIVE_VIN_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [activeVin]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  const navigate = useCallback((to: string) => {
+    window.history.pushState({}, '', to);
+    setPathname(new URL(to, window.location.origin).pathname);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const loadStorefrontConfig = useCallback(() => {
+    fetch('/api/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.storefront) setStorefront(data.storefront as StorefrontConfig);
+        if (Array.isArray(data?.activeGroups)) {
+          setActiveGroups(data.activeGroups as DynamicCatalogGroup[]);
+        }
+        if (typeof data?.warehouseTotalInStock === 'number') {
+          setWarehouseTotalInStock(data.warehouseTotalInStock);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const fetchSearch = useCallback(
+    async (
+      q: string,
+      category: CategoryId | 'all',
+      group: WarehouseGroupId | 'all' = 'all'
+    ) => {
+      const isVinSearch = isValidVinInput(q);
+      if (isVinSearch) {
+        setVinDecoding(true);
+        setVinError(null);
+      }
+      setLoading(true);
+      setSearchError(null);
+      try {
+        const params = new URLSearchParams();
+        if (q.trim()) params.set('q', q.trim());
+        if (category !== 'all') params.set('category', category);
+        if (group !== 'all') params.set('group', group);
+        const res = await fetch(`/api/search?${params.toString()}`);
+        if (!res.ok) throw new Error('search_failed');
+        const data = await res.json();
+        setProducts((data.items || []) as PublicProduct[]);
+      const decoded = (data.vinInfo || null) as VinDecodeResult | null;
+      setVinInfo(decoded);
+      if (decoded && decoded.valid) {
+        const vehicle = vinInfoToActiveVehicle(decoded);
+        if (vehicle) {
+          lastDecodedVinRef.current = vehicle.vin;
+          setActiveVin(vehicle);
+          setVinError(null);
+        }
+      }
+    } catch {
+      setSearchError('Не вдалося завантажити результати пошуку. Спробуйте оновити сторінку.');
+    } finally {
+      setLoading(false);
+      if (isVinSearch) setVinDecoding(false);
+    }
+  }, []);
+
+  const handleDecodeVin = useCallback(async (rawVin: string) => {
+    const clean = normalizeVinInput(rawVin);
+    if (!clean) {
+      setVinError('Введіть 17-значний VIN-код (без літер I, O, Q).');
+      return;
+    }
+    if (hasForbiddenVinLetters(clean)) {
+      setVinError('VIN-код не може містити літери I, O або Q.');
+      return;
+    }
+    if (!isValidVinInput(clean)) {
+      setVinError('VIN-код має містити рівно 17 латинських символів або цифр (без I, O, Q).');
+      return;
+    }
+    if (lastDecodedVinRef.current === clean && activeVin?.vin === clean) {
+      return;
+    }
+    lastDecodedVinRef.current = clean;
+    setVinDecoding(true);
+    setVinError(null);
+    try {
+      const res = await fetch(`/api/vin/decode?vin=${encodeURIComponent(clean)}`);
+      const data = await res.json();
+      if (!res.ok || !data.vinInfo?.valid) {
+        setVinError(data.error || 'Не вдалося розшифрувати VIN-код.');
+        lastDecodedVinRef.current = '';
+        return;
+      }
+      const decoded = data.vinInfo as VinDecodeResult;
+      setVinInfo(decoded);
+      const vehicle = vinInfoToActiveVehicle(decoded);
+      if (vehicle) {
+        setActiveVin(vehicle);
+        showToast(
+          `Розшифровано: ${[vehicle.make, vehicle.model, vehicle.year ? `(${vehicle.year})` : ''].filter(Boolean).join(' ') || vehicle.vin}`
+        );
+      }
+    } catch {
+      lastDecodedVinRef.current = '';
+      setVinError('Помилка зʼєднання під час розшифровки VIN. Спробуйте ще раз.');
+    } finally {
+      setVinDecoding(false);
+    }
+  }, [activeVin?.vin, showToast]);
+
+  // Auto-decode when a valid 17-char VIN is typed or pasted into the main search bar
+  useEffect(() => {
+    if (isAdminRoute) return;
+    const clean = normalizeVinInput(searchQuery);
+    if (!isValidVinInput(clean)) return;
+    if (lastDecodedVinRef.current === clean) return;
+    const timer = window.setTimeout(() => {
+      handleDecodeVin(clean);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, isAdminRoute, handleDecodeVin]);
+
+  const handleUpdateVinDetails = useCallback(
+    (patch: Partial<Pick<ActiveVinVehicle, 'make' | 'model' | 'engine' | 'customNote'>>) => {
+      setActiveVin((prev) => (prev ? { ...prev, ...patch } : prev));
+      showToast('Дані автомобіля оновлено.');
+    },
+    [showToast]
+  );
+
+  const handleClearVin = useCallback(() => {
+    const prevVin = activeVin?.vin || '';
+    lastDecodedVinRef.current = '';
+    setActiveVin(null);
+    setVinInfo(null);
+    setVinError(null);
+    if (prevVin && normalizeVinInput(searchQuery) === prevVin) {
+      setSearchQuery('');
+      fetchSearch('', selectedCategory);
+    }
+  }, [activeVin?.vin, searchQuery, selectedCategory, fetchSearch]);
+
+  useEffect(() => {
+    loadStorefrontConfig();
+
+    const params = new URLSearchParams(window.location.search);
+    const catParam = params.get('category');
+    const matchedCat = catParam
+      ? CATEGORIES.find((c) => c.slug === catParam || c.id === catParam)?.id ?? 'all'
+      : 'all';
+    const qParam = params.get('q') || '';
+    const productParam = params.get('product');
+
+    setSelectedCategory(matchedCat);
+    setSearchQuery(qParam);
+    fetchSearch(qParam, matchedCat, 'all');
+
+    if (productParam) {
+      fetch(`/api/products/${encodeURIComponent(productParam)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.product) setActiveProduct(data.product as PublicProduct);
+        })
+        .catch(() => {});
+    }
+  }, [fetchSearch, loadStorefrontConfig]);
+
+  const handleAddToCart = useCallback(
+    (product: PublicProduct) => {
+      setCart((prev) => {
+        const idx = prev.findIndex((it) => it.product.id === product.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+          return next;
+        }
+        return [...prev, { product, quantity: 1 }];
+      });
+      showToast(`Додано до кошика: ${product.brand} ${product.sku}`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateQty = useCallback((productId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((it) =>
+          it.product.id === productId ? { ...it, quantity: it.quantity + delta } : it
+        )
+        .filter((it) => it.quantity > 0)
+    );
+  }, []);
+
+  const handleRemoveItem = useCallback((productId: string) => {
+    setCart((prev) => prev.filter((it) => it.product.id !== productId));
+  }, []);
+
+  const handleFocusVin = useCallback(() => {
+    setVinPanelOpen(true);
+    if (isAdminRoute) {
+      navigate('/');
+      setTimeout(() => vinInputRef.current?.focus(), 160);
+      return;
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(() => vinInputRef.current?.focus(), 160);
+  }, [isAdminRoute, navigate]);
+
+  const handleSelectCatalogItem = useCallback(
+    ({ query, group, heading, chips }: CatalogDrawerSelection) => {
+      setSearchQuery(query);
+      setSelectedCategory('all');
+      setSelectedGroup(group);
+      setActiveHeading(heading || null);
+      setActiveQuickChips(chips || null);
+      if (isAdminRoute) {
+        navigate('/');
+      }
+      fetchSearch(query, 'all', group);
+      setTimeout(() => {
+        const el = document.getElementById('catalog');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 90);
+    },
+    [isAdminRoute, navigate, fetchSearch]
+  );
+
+  const handleResetCategoryMeta = useCallback(() => {
+    setActiveHeading(null);
+    setActiveQuickChips(null);
+  }, []);
+
+  const cartCount = cart.reduce((sum, it) => sum + it.quantity, 0);
+
+  return (
+    <div className="min-h-screen bg-[#F6F7F9] text-[#111827]">
+      <SeoHead
+        storefront={storefront}
+        selectedCategory={selectedCategory}
+        searchQuery={searchQuery}
+        activeProduct={activeProduct}
+        visibleProducts={products}
+        isAdminRoute={isAdminRoute}
+      />
+
+      <Header
+        storefront={storefront}
+        cutoff={cutoff}
+        cartCount={cartCount}
+        customer={customer}
+        onOpenCatalog={() => setCatalogOpen(true)}
+        onOpenCart={() => setCartOpen(true)}
+        onOpenCabinet={() => setCabinetOpen(true)}
+        onNavigateHome={() => navigate('/')}
+        onFocusVin={handleFocusVin}
+        isAdminRoute={isAdminRoute}
+      />
+
+      <CatalogDrawer
+        open={catalogOpen}
+        groups={activeGroups}
+        totalInStock={warehouseTotalInStock}
+        onClose={() => setCatalogOpen(false)}
+        onSelect={handleSelectCatalogItem}
+      />
+
+      {isAdminRoute ? (
+        <AdminView
+          onStorefrontUpdated={setStorefront}
+          onCatalogMutated={() => {
+            loadStorefrontConfig();
+            fetchSearch(searchQuery, selectedCategory, selectedGroup);
+          }}
+        />
+      ) : (
+        <StorefrontView
+          storefront={storefront}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          onRunSearch={(q, cat, grp) =>
+            fetchSearch(q, cat ?? selectedCategory, grp ?? selectedGroup)
+          }
+          selectedCategory={selectedCategory}
+          onSelectCategory={setSelectedCategory}
+          selectedGroup={selectedGroup}
+          onSelectGroup={setSelectedGroup}
+          activeGroups={activeGroups}
+          activeHeading={activeHeading}
+          activeQuickChips={activeQuickChips}
+          onResetCategoryMeta={handleResetCategoryMeta}
+          products={products}
+          vinInfo={vinInfo}
+          activeVin={activeVin}
+          vinDecoding={vinDecoding}
+          vinError={vinError}
+          vinPanelOpen={vinPanelOpen}
+          onToggleVinPanel={setVinPanelOpen}
+          onDecodeVin={handleDecodeVin}
+          onUpdateVinDetails={handleUpdateVinDetails}
+          onClearVin={handleClearVin}
+          loading={loading}
+          searchError={searchError}
+          onOpenProduct={setActiveProduct}
+          onAddToCart={handleAddToCart}
+          onNavigateAdmin={() => navigate('/admin')}
+          searchInputRef={searchInputRef}
+          vinInputRef={vinInputRef}
+        />
+      )}
+
+      <ProductModal
+        product={activeProduct}
+        onClose={() => setActiveProduct(null)}
+        onAddToCart={handleAddToCart}
+      />
+
+      <CartDrawer
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        items={cart}
+        storefront={storefront}
+        cutoff={cutoff}
+        activeVin={activeVin}
+        customer={customer}
+        customerToken={customerToken}
+        onCustomerAuthenticated={(tok, profile, orders) => {
+          setCustomerToken(tok);
+          setCustomer(profile);
+          setCustomerOrders(orders);
+          showToast(`Вітаємо, ${profile.firstName}!`);
+        }}
+        onOrderCreated={(profile, orders) => {
+          setCustomer(profile);
+          setCustomerOrders(orders);
+        }}
+        onOpenCabinet={() => setCabinetOpen(true)}
+        onUpdateQty={handleUpdateQty}
+        onRemoveItem={handleRemoveItem}
+        onClearCart={() => setCart([])}
+      />
+
+      <CustomerCabinetModal
+        open={cabinetOpen}
+        onClose={() => setCabinetOpen(false)}
+        customer={customer}
+        customerToken={customerToken}
+        orders={customerOrders}
+        onProfileUpdated={setCustomer}
+        onLogout={() => {
+          setCustomerToken(null);
+          setCustomer(null);
+          setCustomerOrders([]);
+          showToast('Ви вийшли з кабінету покупця.');
+        }}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 px-4 py-2.5 bg-[#12161C] text-white text-sm font-medium rounded-lg shadow-lg border border-white/10"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
