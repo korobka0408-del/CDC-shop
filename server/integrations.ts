@@ -410,6 +410,56 @@ export async function pushToStoreSheet(
   }
 }
 
+export interface SheetAdminAccountRow {
+  id?: string;
+  adminId?: string;
+  displayName?: string;
+  login?: string;
+  passwordHash?: string;
+}
+
+/**
+ * Optionally reads administrator account records (hashed passwords only) from the store's Google Sheet Apps Script URL.
+ * Returns ok: false gracefully if the sheet does not expose a GET admin_accounts endpoint or times out.
+ */
+export async function fetchAdminAccountsFromStoreSheet(
+  scriptUrl: string,
+  timeoutMs = 4000
+): Promise<{ ok: true; accounts: SheetAdminAccountRow[] } | { ok: false }> {
+  const check = validateExternalUrl(scriptUrl);
+  if (!check.ok) return { ok: false };
+  const target = new URL(check.url.toString());
+  target.searchParams.set('action', 'get_admin_accounts');
+  try {
+    const payload = await fetchJsonWithTimeout(target.toString(), {}, timeoutMs);
+    if (!payload || typeof payload !== 'object') return { ok: false };
+    const obj = payload as Record<string, unknown>;
+    const rawList = Array.isArray(obj.adminAccounts)
+      ? obj.adminAccounts
+      : obj.data && typeof obj.data === 'object' && Array.isArray((obj.data as Record<string, unknown>).adminAccounts)
+        ? ((obj.data as Record<string, unknown>).adminAccounts as unknown[])
+        : obj.settings && typeof obj.settings === 'object' && Array.isArray((obj.settings as Record<string, unknown>).adminAccounts)
+          ? ((obj.settings as Record<string, unknown>).adminAccounts as unknown[])
+          : null;
+    if (!rawList || rawList.length === 0) return { ok: false };
+    const accounts: SheetAdminAccountRow[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const id = typeof row.adminId === 'string' ? row.adminId : typeof row.id === 'string' ? row.id : undefined;
+      const login = typeof row.login === 'string' ? row.login.trim() : undefined;
+      const displayName = typeof row.displayName === 'string' ? row.displayName.trim() : undefined;
+      const passwordHash = typeof row.passwordHash === 'string' ? row.passwordHash.trim() : undefined;
+      if (id && login && passwordHash && /^[a-f0-9]{16,64}:[a-f0-9]{64,256}$/i.test(passwordHash)) {
+        accounts.push({ id, adminId: id, login, displayName, passwordHash });
+      }
+    }
+    return accounts.length > 0 ? { ok: true, accounts } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function queryUniqueTradeApi(params: {
   apiUrl: string;
   login: string;

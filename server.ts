@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,10 +12,10 @@ app.use(createApiRouter());
 
 // Always return JSON for unmatched API routes instead of falling through to SPA HTML
 app.use('/api', (_req: Request, res: Response) => {
-  res.status(404).json({ error: 'API-маршрут не знайдено.' });
+  res.status(404).json({ success: false, error: 'API-маршрут не знайдено.' });
 });
 
-// Safe JSON error handler for API errors (never leaks stack traces or HTML pages)
+// Safe JSON error handler for API errors (never leaks stack traces or raw HTML error pages)
 app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   if (req.path.startsWith('/api')) {
     const status =
@@ -28,9 +27,9 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
         ? 'Розмір запиту перевищує допустимий ліміт.'
         : status === 400
           ? 'Некоректний формат запиту.'
-          : 'Внутрішня помилка сервера. Спробуйте ще раз.';
+          : 'Тимчасова помилка сервера. Спробуйте ще раз.';
     if (!res.headersSent) {
-      res.status(status).json({ error: message });
+      res.status(status).json({ success: false, error: message });
     }
     return;
   }
@@ -41,6 +40,10 @@ const isVercel = Boolean(process.env.VERCEL);
 const isProd = process.env.NODE_ENV === 'production';
 
 async function startLocalServer() {
+  // Load .env only in local runtime (Vercel provides environment variables directly)
+  const dotenvPkg = 'dotenv/config';
+  await import(dotenvPkg);
+
   if (!isProd) {
     // Load Vite dynamically so serverless production bundles never import dev middleware
     const vitePkg = 'vite';

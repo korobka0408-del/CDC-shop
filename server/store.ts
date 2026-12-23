@@ -25,6 +25,7 @@ import {
   type UniqueTradeMode,
 } from '../src/types';
 import {
+  fetchAdminAccountsFromStoreSheet,
   formatDeliveryLabel,
   type InventoryRecord,
   pushToStoreSheet,
@@ -88,10 +89,13 @@ interface ServerDb {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const BUNDLED_DB_PATH = path.join(DATA_DIR, 'store.json');
 const IS_VERCEL = Boolean(process.env.VERCEL);
-const DB_PATH = IS_VERCEL ? path.join('/tmp', 'cdc-store.json') : BUNDLED_DB_PATH;
 
 // Use configured SESSION_SECRET in multi-instance serverless environments, with ephemeral fallback in dev
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+// Short in-memory cache so serverless logins don't re-fetch the Google Sheet on every request
+const SHEET_ADMIN_SYNC_TTL_MS = 1000 * 60 * 5;
+let lastSheetAdminSyncAt = 0;
 
 const DEFAULT_STOREFRONT: StorefrontConfig = {
   storeName: 'Car Dream Custom',
@@ -222,7 +226,8 @@ function createInitialDb(): ServerDb {
 
 let cachedDb: ServerDb | null = null;
 
-function ensureDir(filePath: string) {
+function ensureLocalDir(filePath: string) {
+  if (IS_VERCEL) return;
   try {
     const dir = path.dirname(filePath);
     if (!fs.existsSync(dir)) {
@@ -235,19 +240,19 @@ function ensureDir(filePath: string) {
 
 export function getDb(): ServerDb {
   if (cachedDb) return cachedDb;
-  const readPath = fs.existsSync(DB_PATH)
-    ? DB_PATH
-    : fs.existsSync(BUNDLED_DB_PATH)
-      ? BUNDLED_DB_PATH
-      : null;
+  const base = createInitialDb();
+  const envStoreSheetUrl = (process.env.STORE_SHEET_SCRIPT_URL || '').trim();
+  const envWarehouseUrl = (process.env.WAREHOUSE_SCRIPT_URL || '').trim();
+
   try {
-    if (readPath) {
-      const raw = fs.readFileSync(readPath, 'utf8');
+    if (fs.existsSync(BUNDLED_DB_PATH)) {
+      const raw = fs.readFileSync(BUNDLED_DB_PATH, 'utf8');
       const parsed = JSON.parse(raw) as Partial<ServerDb>;
-      const base = createInitialDb();
       cachedDb = {
         ...base,
         ...parsed,
+        storeSheetScriptUrl: parsed.storeSheetScriptUrl || envStoreSheetUrl,
+        warehouseScriptUrl: parsed.warehouseScriptUrl || envWarehouseUrl,
         adminAccounts:
           Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length === 2
             ? parsed.adminAccounts
@@ -268,9 +273,14 @@ export function getDb(): ServerDb {
       return cachedDb;
     }
   } catch {
-    // Fall back to fresh DB
+    // Fall back to fresh in-memory DB on read failure
   }
-  cachedDb = createInitialDb();
+
+  cachedDb = {
+    ...base,
+    storeSheetScriptUrl: envStoreSheetUrl,
+    warehouseScriptUrl: envWarehouseUrl,
+  };
   if (!IS_VERCEL) {
     saveDb(cachedDb);
   }
@@ -279,9 +289,11 @@ export function getDb(): ServerDb {
 
 export function saveDb(db: ServerDb): void {
   cachedDb = db;
-  ensureDir(DB_PATH);
+  // Never perform filesystem writes on Vercel's read-only serverless environment
+  if (IS_VERCEL) return;
+  ensureLocalDir(BUNDLED_DB_PATH);
   try {
-    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+    fs.writeFileSync(BUNDLED_DB_PATH, JSON.stringify(db, null, 2), 'utf8');
   } catch {
     // Ignore write failure on read-only environments
   }
@@ -311,6 +323,44 @@ function parseToken(authHeader?: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+async function syncAdminAccountsFromSheetIfNeeded(force = false): Promise<void> {
+  const db = getDb();
+  if (!db.storeSheetScriptUrl) return;
+  const now = Date.now();
+  if (!force && now - lastSheetAdminSyncAt < SHEET_ADMIN_SYNC_TTL_MS) return;
+  lastSheetAdminSyncAt = now;
+  const sheetRes = await fetchAdminAccountsFromStoreSheet(db.storeSheetScriptUrl, 4000);
+  if (!sheetRes.ok) return;
+  let changed = false;
+  for (const row of sheetRes.accounts) {
+    const id = row.adminId || row.id;
+    const match = db.adminAccounts.find((a) => a.id === id);
+    if (!match || !row.login || !row.passwordHash) continue;
+    if (match.login !== row.login || match.passwordHash !== row.passwordHash) {
+      match.login = row.login;
+      match.passwordHash = row.passwordHash;
+      if (row.displayName) match.displayName = row.displayName;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveDb(db);
+  }
+}
+
+export async function authenticateAdminAsync(
+  login: string,
+  password: string
+): Promise<{ ok: true; token: string; admin: AdminAccountPublic } | { ok: false; error: string }> {
+  // Check local/bundled accounts first; if login fails and a Google Sheet URL is configured, refresh once from sheet
+  const firstAttempt = authenticateAdmin(login, password);
+  if (firstAttempt.ok) {
+    return firstAttempt;
+  }
+  await syncAdminAccountsFromSheetIfNeeded(true);
+  return authenticateAdmin(login, password);
 }
 
 export function authenticateAdmin(

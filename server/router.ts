@@ -14,7 +14,7 @@ import {
 } from './integrations';
 import {
   applyStoredPhotosToSyncedWarehouse,
-  authenticateAdmin,
+  authenticateAdminAsync,
   createOrder,
   deleteOrder,
   getActiveWarehouseGroups,
@@ -85,8 +85,49 @@ function requireAdmin(req: AdminRequest, res: Response, next: NextFunction) {
   next();
 }
 
+function wrapRouteHandler(fn: express.RequestHandler): express.RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = fn(req, res, next) as unknown;
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        (result as Promise<unknown>).catch((err: unknown) => {
+          console.error('[CDC API route error]', req.method, req.path, err);
+          if (!res.headersSent) {
+            res.status(500).json({
+              success: false,
+              error: 'Тимчасова помилка сервера. Спробуйте ще раз.',
+            });
+          }
+        });
+      }
+    } catch (err) {
+      console.error('[CDC API route sync error]', req.method, req.path, err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          success: false,
+          error: 'Тимчасова помилка сервера. Спробуйте ще раз.',
+        });
+      }
+    }
+  };
+}
+
 export function createApiRouter() {
   const router = express.Router();
+
+  // Wrap every registered handler so Express 4 never crashes on sync or async throws
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    const orig = router[method].bind(router);
+    (router as unknown as Record<string, (...args: unknown[]) => express.Router>)[method] = (
+      routePath: unknown,
+      ...handlers: unknown[]
+    ) => {
+      const wrapped = handlers.map((h) =>
+        typeof h === 'function' ? wrapRouteHandler(h as express.RequestHandler) : h
+      );
+      return orig(routePath as string, ...(wrapped as express.RequestHandler[]));
+    };
+  }
 
   // Dynamic robots.txt for custom domain SEO readiness on Vercel
   router.get('/robots.txt', (req, res) => {
@@ -294,15 +335,16 @@ export function createApiRouter() {
    * ADMIN ROUTES (Tetiana & Andriy ONLY)
    * =========================== */
 
-  router.post('/api/admin/login', (req, res) => {
+  router.post('/api/admin/login', async (req, res) => {
     const login = typeof req.body?.login === 'string' ? req.body.login : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const result = authenticateAdmin(login, password);
+    const result = await authenticateAdminAsync(login, password);
     if (!result.ok) {
-      res.status(401).json({ error: result.error });
+      res.status(401).json({ success: false, error: result.error });
       return;
     }
     res.json({
+      success: true,
       token: result.token,
       admin: result.admin,
       settings: getAdminSettingsResponse(result.admin.id),
