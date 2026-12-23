@@ -714,7 +714,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         return;
       }
 
-      if (method === 'PUT' && pathname === '/api/admin/accounts') {
+      if (
+        (method === 'POST' && pathname === '/api/admin/profile') ||
+        (method === 'PUT' && pathname === '/api/admin/accounts')
+      ) {
         const bodyResult = await readJsonBody(req);
         if (!bodyResult.ok) {
           sendJson(res, bodyResult.status, { error: bodyResult.error });
@@ -732,12 +735,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           confirmPassword: typeof b.confirmPassword === 'string' ? b.confirmPassword : '',
           newLogin: typeof b.newLogin === 'string' ? b.newLogin : '',
           newPassword: typeof b.newPassword === 'string' ? b.newPassword : '',
+          confirmNewPassword:
+            typeof b.confirmNewPassword === 'string' ? b.confirmNewPassword : undefined,
         });
         if (!result.ok) {
           sendJson(res, 400, { error: result.error });
           return;
         }
         sendJson(res, 200, {
+          token: result.token,
           admin: result.account,
           sheetSynced: result.sheetSynced,
           settings: getAdminSettingsResponse(admin.id),

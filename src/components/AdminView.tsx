@@ -85,6 +85,8 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
   const [myLogin, setMyLogin] = useState('');
   const [myNewPassword, setMyNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
+  const [myConfirmNewPassword, setMyConfirmNewPassword] = useState('');
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [savingAccount, setSavingAccount] = useState(false);
@@ -491,17 +493,24 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
     e.preventDefault();
     if (!token || !currentAdmin) return;
     setFeedback(null);
+    const trimmedNewPassword = myNewPassword.trim();
+    const trimmedConfirmNewPassword = myConfirmNewPassword.trim();
+    if (trimmedNewPassword && trimmedNewPassword !== trimmedConfirmNewPassword) {
+      setFeedback({ type: 'err', text: 'Новий пароль та його підтвердження не збігаються.' });
+      return;
+    }
     setSavingAccount(true);
     try {
-      const res = await fetch('/api/admin/accounts', {
-        method: 'PUT',
+      const res = await fetch('/api/admin/profile', {
+        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          newLogin: myLogin,
-          newPassword: myNewPassword.trim() || undefined,
+          newLogin: myLogin.trim(),
+          newPassword: trimmedNewPassword || undefined,
+          confirmNewPassword: trimmedNewPassword ? trimmedConfirmNewPassword : undefined,
           confirmPassword: confirmAdminPassword,
         }),
       });
@@ -510,20 +519,25 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         setFeedback({ type: 'err', text: data.error || 'Не вдалося оновити дані входу.' });
         return;
       }
+      if (typeof data.token === 'string' && data.token) {
+        setToken(data.token);
+      }
       if (data.admin) {
         setCurrentAdmin(data.admin as AdminAccountPublic);
         setMyLogin((data.admin as AdminAccountPublic).login);
       }
       if (data.settings) hydrateSettings(data.settings as AdminSettingsResponse);
       setMyNewPassword('');
+      setMyConfirmNewPassword('');
       setConfirmAdminPassword('');
       setShowNewPassword(false);
+      setShowConfirmNewPassword(false);
       setShowConfirmPassword(false);
       setFeedback({
         type: 'ok',
         text: data.sheetSynced
-          ? 'Ваші дані входу збережено та синхронізовано з Google Таблицею.'
-          : 'Ваші дані входу успішно оновлено.',
+          ? 'Новий логін і пароль збережено та синхронізовано з Google Таблицею.'
+          : 'Новий логін і пароль успішно оновлено.',
       });
     } catch {
       setFeedback({ type: 'err', text: 'Помилка зʼєднання.' });
@@ -1428,7 +1442,7 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
               <div className="flex items-center gap-2.5">
                 <UserCog className="w-4 h-4 text-[#1D4ED8]" />
                 <h2 className="text-base font-bold text-[#111827]">
-                  Мій обліковий запис адміністратора
+                  Мій обліковий запис (Зміна логіна та пароля)
                 </h2>
               </div>
               <span className="text-xs font-medium text-[#475569]">
@@ -1437,13 +1451,13 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
             </div>
 
             <p className="text-xs text-[#5B6472]">
-              Ви бачите та можете змінювати виключно власний логін і пароль. Дані інших адміністраторів приховані для безпеки.
+              Ви бачите та можете змінювати виключно власний логін і пароль. Дані іншого адміністратора приховані для безпеки. Зміни автоматично синхронізуються з Google Таблицею магазину.
             </p>
 
-            <form onSubmit={handleUpdateAccount} className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <form onSubmit={handleUpdateAccount} className="grid grid-cols-1 md:grid-cols-2 gap-3.5 items-end">
               <div>
                 <label htmlFor="my-admin-login" className="block text-xs font-medium text-[#374151] mb-1">
-                  Мій логін
+                  Новий логін
                 </label>
                 <input
                   id="my-admin-login"
@@ -1454,32 +1468,6 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
                   onChange={(e) => setMyLogin(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                 />
-              </div>
-
-              <div>
-                <label htmlFor="my-admin-new-pass" className="block text-xs font-medium text-[#374151] mb-1">
-                  Новий пароль (необовʼязково)
-                </label>
-                <div className="relative">
-                  <input
-                    id="my-admin-new-pass"
-                    type={showNewPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={myNewPassword}
-                    onChange={(e) => setMyNewPassword(e.target.value)}
-                    placeholder="Залиште порожнім, щоб не змінювати"
-                    className="w-full pl-3 pr-10 py-2 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPassword((prev) => !prev)}
-                    aria-label={showNewPassword ? 'Приховати новий пароль' : 'Показати новий пароль'}
-                    title={showNewPassword ? 'Приховати пароль' : 'Показати пароль'}
-                    className="absolute inset-y-0 right-0 px-2.5 flex items-center text-[#64748B] hover:text-[#111827] cursor-pointer"
-                  >
-                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
               </div>
 
               <div>
@@ -1509,14 +1497,71 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
                 </div>
               </div>
 
-              <div className="md:col-span-3 flex justify-end pt-1">
+              <div>
+                <label htmlFor="my-admin-new-pass" className="block text-xs font-medium text-[#374151] mb-1">
+                  Новий пароль (необовʼязково)
+                </label>
+                <div className="relative">
+                  <input
+                    id="my-admin-new-pass"
+                    type={showNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={myNewPassword}
+                    onChange={(e) => setMyNewPassword(e.target.value)}
+                    placeholder="Залиште порожнім, щоб не змінювати"
+                    className="w-full pl-3 pr-10 py-2 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    aria-label={showNewPassword ? 'Приховати новий пароль' : 'Показати новий пароль'}
+                    title={showNewPassword ? 'Приховати пароль' : 'Показати пароль'}
+                    className="absolute inset-y-0 right-0 px-2.5 flex items-center text-[#64748B] hover:text-[#111827] cursor-pointer"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="my-admin-confirm-new-pass" className="block text-xs font-medium text-[#374151] mb-1">
+                  Підтвердження нового пароля
+                </label>
+                <div className="relative">
+                  <input
+                    id="my-admin-confirm-new-pass"
+                    type={showConfirmNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required={myNewPassword.trim().length > 0}
+                    value={myConfirmNewPassword}
+                    onChange={(e) => setMyConfirmNewPassword(e.target.value)}
+                    placeholder="Повторіть новий пароль"
+                    className="w-full pl-3 pr-10 py-2 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmNewPassword((prev) => !prev)}
+                    aria-label={
+                      showConfirmNewPassword
+                        ? 'Приховати підтвердження нового пароля'
+                        : 'Показати підтвердження нового пароля'
+                    }
+                    title={showConfirmNewPassword ? 'Приховати пароль' : 'Показати пароль'}
+                    className="absolute inset-y-0 right-0 px-2.5 flex items-center text-[#64748B] hover:text-[#111827] cursor-pointer"
+                  >
+                    {showConfirmNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-2 flex justify-end pt-1">
                 <button
                   type="submit"
                   disabled={savingAccount}
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors cursor-pointer min-h-[42px]"
                 >
                   <Save className="w-4 h-4" />
-                  <span>{savingAccount ? 'Збереження...' : 'Зберегти мої дані входу'}</span>
+                  <span>{savingAccount ? 'Збереження...' : 'Зберегти новий логін і пароль'}</span>
                 </button>
               </div>
             </form>

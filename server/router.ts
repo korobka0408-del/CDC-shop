@@ -688,7 +688,7 @@ export function createApiRouter() {
   });
 
   // Update login/password strictly for the currently authenticated administrator
-  router.put('/api/admin/accounts', requireAdmin, async (req: AdminRequest, res) => {
+  const handleAdminProfileUpdate = async (req: AdminRequest, res: Response) => {
     if (!req.admin) {
       res.status(401).json({ error: 'Необхідна авторизація.' });
       return;
@@ -705,17 +705,23 @@ export function createApiRouter() {
       confirmPassword: typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '',
       newLogin: typeof req.body?.newLogin === 'string' ? req.body.newLogin : '',
       newPassword: typeof req.body?.newPassword === 'string' ? req.body.newPassword : '',
+      confirmNewPassword:
+        typeof req.body?.confirmNewPassword === 'string' ? req.body.confirmNewPassword : undefined,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
     }
     res.json({
+      token: result.token,
       admin: result.account,
       sheetSynced: result.sheetSynced,
       settings: getAdminSettingsResponse(req.admin.id),
     });
-  });
+  };
+
+  router.post('/api/admin/profile', requireAdmin, handleAdminProfileUpdate);
+  router.put('/api/admin/accounts', requireAdmin, handleAdminProfileUpdate);
 
   return router;
 }

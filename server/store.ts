@@ -437,8 +437,9 @@ export async function updateAdminAccountCredentials(params: {
   confirmPassword: string;
   newLogin: string;
   newPassword?: string;
+  confirmNewPassword?: string;
 }): Promise<
-  | { ok: true; account: AdminAccountPublic; sheetSynced: boolean }
+  | { ok: true; token: string; account: AdminAccountPublic; sheetSynced: boolean }
   | { ok: false; error: string }
 > {
   const db = getDb();
@@ -467,6 +468,12 @@ export async function updateAdminAccountCredentials(params: {
     }
     if (trimmedPassword.length > 128) {
       return { ok: false, error: 'Новий пароль занадто довгий (максимум 128 символів).' };
+    }
+    if (
+      params.confirmNewPassword !== undefined &&
+      params.confirmNewPassword.trim() !== trimmedPassword
+    ) {
+      return { ok: false, error: 'Новий пароль та його підтвердження не збігаються.' };
     }
     actor.passwordHash = hashPassword(trimmedPassword);
   }
@@ -500,8 +507,11 @@ export async function updateAdminAccountCredentials(params: {
     }
   }
 
+  const token = signToken({ role: 'admin', adminId: actor.id }, 1000 * 60 * 60 * 12);
+
   return {
     ok: true,
+    token,
     account: { id: actor.id, displayName: actor.displayName, login: actor.login },
     sheetSynced,
   };
