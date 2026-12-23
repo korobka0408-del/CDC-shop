@@ -373,8 +373,13 @@ export function authenticateAdmin(
     return { ok: false, error: 'Вкажіть логін та пароль.' };
   }
   const aliasMap: Record<string, AdminAccountId> = {
+    татка: 'tetiana',
+    tatka: 'tetiana',
+    тетяна: 'tetiana',
     tetyana: 'tetiana',
     admin: 'tetiana',
+    андрій: 'andriy',
+    andriy: 'andriy',
   };
   const resolvedAliasId = aliasMap[rawNormalized];
   const account = db.adminAccounts.find(
