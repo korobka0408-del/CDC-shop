@@ -677,6 +677,8 @@ export async function pushToStoreSheet(
   payload: {
     action:
       | 'customer_registered'
+      | 'customer_profile_updated'
+      | 'sto_booking_created'
       | 'order_created'
       | 'settings_updated'
       | 'saveSettings'
@@ -711,6 +713,53 @@ export async function pushToStoreSheet(
     return { ok: true };
   } catch {
     return { ok: false, error: 'Не вдалося зʼєднатися з Google Таблицею магазину.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function escapeTelegramHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Sends a notification message to the admins' Telegram chat using server-side env vars.
+ * Fails softly if TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not configured.
+ */
+export async function sendTelegramAdminNotification(lines: string[]): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  error?: string;
+}> {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!botToken || !chatId) {
+    return { ok: false, skipped: true };
+  }
+  const text = lines.map((line) => escapeTelegramHtml(line)).join('\n');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Telegram HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Не вдалося надіслати сповіщення в Telegram.' };
   } finally {
     clearTimeout(timer);
   }
@@ -1002,11 +1051,13 @@ const UTR_BROWSER_FINGERPRINT = 'cdc_shop_web_client_01';
 const UTR_USER_AGENT = 'CarDreamCustomShop/1.0';
 export const UTR_ORIGIN = 'https://' + 'order24-api.utr.ua';
 export const UTR_BASE = UTR_ORIGIN;
-export const AUTONOVA_AUTH =
-  'https://' + 'api.autonovad.ua/dev/api/v1/auth/token';
-export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
-const AUTONOVA_KEYCLOAK_FALLBACK =
+export const AND_TOKEN_URL =
   'https://' + 'auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token';
+export const AND_API_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1/wares';
+export const AUTONOVA_AUTH = AND_TOKEN_URL;
+export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
+const AUTONOVA_API_AUTH_FALLBACK =
+  'https://' + 'api.autonovad.ua/dev/api/v1/auth/token';
 const AUTONOVA_KEYCLOAK_CLIENT_ID = 'and-gateway-swagger-client';
 
 function isUtrHostname(hostname: string): boolean {
@@ -2123,8 +2174,48 @@ async function buildAutonovaHeaders(params: {
     );
   };
 
-  // 1) Primary verified Autonova-D API auth: POST /dev/api/v1/auth/token with JSON { username, password }
-  const jsonCandidates = Array.from(new Set([apiTokenUrl, params.authUrl])).filter(
+  // 1) Primary Autonova-D Keycloak OpenID Connect token endpoint
+  const kcCheck = validateExternalUrl(AND_TOKEN_URL);
+  if (kcCheck.ok) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const formBody = new URLSearchParams({
+        grant_type: 'password',
+        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
+        username: params.login.trim(),
+        password: params.password,
+      });
+      const authRes = await fetch(kcCheck.url.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: formBody.toString(),
+        signal: controller.signal,
+      });
+      if (authRes.ok) {
+        const authJson = (await authRes.json()) as Record<string, unknown>;
+        const token = extractToken(authJson);
+        if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS,
+          });
+          headers.Authorization = `Bearer ${token}`;
+          return headers;
+        }
+      }
+    } catch {
+      // Fall through to JSON auth/token fallback
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2) Fallback: POST /dev/api/v1/auth/token with JSON { username, password }
+  const jsonCandidates = Array.from(new Set([apiTokenUrl, AUTONOVA_API_AUTH_FALLBACK, params.authUrl])).filter(
     (u) => !u.includes('auth.autonovad.ua')
   );
   for (const url of jsonCandidates) {
@@ -2159,45 +2250,6 @@ async function buildAutonovaHeaders(params: {
       }
     } catch {
       // Try next auth strategy
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  // 2) Legacy Keycloak fallback if explicitly needed
-  const kcCheck = validateExternalUrl(AUTONOVA_KEYCLOAK_FALLBACK);
-  if (kcCheck.ok) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const formBody = new URLSearchParams({
-        grant_type: 'password',
-        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
-        username: params.login.trim(),
-        password: params.password,
-      });
-      const authRes = await fetch(kcCheck.url.toString(), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-        },
-        body: formBody.toString(),
-        signal: controller.signal,
-      });
-      if (authRes.ok) {
-        const authJson = (await authRes.json()) as Record<string, unknown>;
-        const token = extractToken(authJson);
-        if (token) {
-          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
-            token,
-            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS,
-          });
-          headers.Authorization = `Bearer ${token}`;
-        }
-      }
-    } catch {
-      // Proceed gracefully
     } finally {
       clearTimeout(timer);
     }
@@ -2518,9 +2570,14 @@ export async function queryAutonovaApiDetailed(params: {
   let rawRows: Array<Record<string, unknown>> = [];
   let matchedTokenForImageCache = '';
 
+  const waresApiBase =
+    catalogCheck.url.hostname.toLowerCase().includes('autonovad.ua')
+      ? AND_API_BASE
+      : `${baseUrl.replace(/\/+$/, '')}/wares`;
+
   if (isArticle) {
     const articleToken = normalizedCandidates[0];
-    const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
+    const articleSearchUrl = `${waresApiBase}/article/${encodeURIComponent(articleToken)}`;
     try {
       const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6000);
       rawRows = collectUtrRows(payload);
@@ -2538,9 +2595,21 @@ export async function queryAutonovaApiDetailed(params: {
       }
     }
   } else {
-    // Text / Ukrainian name search: try "${cleanPartName} ${Make} ${Model}" first,
-    // and automatically fall back to "${cleanPartName} ${Make}" if empty.
+    // Text / Ukrainian name search: try "${AND_API_BASE}/article/${encodeURIComponent(searchTerm)}"
+    // directly first (both make+model and make-only fallback), then parallel text endpoints if needed.
     for (const candidate of normalizedCandidates) {
+      const directArticleUrl = `${waresApiBase}/article/${encodeURIComponent(candidate)}`;
+      try {
+        const payload = await fetchJsonWithTimeout(directArticleUrl, headers, 4500);
+        const rows = collectUtrRows(payload);
+        const parsed = rows.length > 0 ? rows : normalizeRows(payload);
+        if (parsed.length > 0 && isAutonovaShortWareRows(parsed)) {
+          rawRows = parsed;
+          break;
+        }
+      } catch {
+        // Fall through to parallel text endpoints probe
+      }
       rawRows = await fetchAutonovaTextRowsForPhrase(
         baseUrl,
         catalogCheck.url,
@@ -2624,7 +2693,7 @@ export async function queryAutonovaApiDetailed(params: {
       let clientDetail: Record<string, unknown> | null = null;
       const info = extractAutonovaShortWareInfo(row);
       if (params.clientId && info.partId) {
-        const priceUrl = `${baseUrl}/wares/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(info.partId)}?resultFilterCategory=3`;
+        const priceUrl = `${waresApiBase}/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(info.partId)}?resultFilterCategory=3`;
         try {
           const pricePayload = await fetchJsonWithTimeout(priceUrl, headers, 4000);
           clientDetail = extractBestAutonovaClientOffer(pricePayload);

@@ -16,7 +16,7 @@
   "customers": [],
   "markupPercent": 10,
   "storeSheetScriptUrl": "https://script.google.com/macros/s/AKfycby38Lov0oIP9LGRoXT-0GN4a3CBEOyYN-ovmB8ZJyXkwSilgEZgFqrMPmcXiJ5nt3bNlg/exec",
-  "storeSheetLastPush": null,
+  "storeSheetLastPush": "2026-12-24T20:30:03.528Z",
   "warehouseScriptUrl": "https://script.google.com/macros/s/AKfycbyj9geDYxVQvG--ExVEbzxaoWshFrhRownWI4-dHhIrLjwnLN5ot_d6Zryfnorh8Kg6Kg/exec",
   "warehouseLastSync": "2026-12-23T11:13:21.712Z",
   "uniqueTradeApiUrl": "https://order.utr.ua/api",

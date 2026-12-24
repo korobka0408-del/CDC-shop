@@ -20,6 +20,7 @@ import {
   authenticateAdminAsync,
   buildPersistedSettingsSnapshot,
   createOrder,
+  createStoBooking,
   deleteOrder,
   getActiveWarehouseGroups,
   getAdminSettingsResponse,
@@ -369,18 +370,44 @@ export function createApiRouter() {
     });
   });
 
-  router.put('/api/customer/profile', (req, res) => {
+  router.put('/api/customer/profile', async (req, res) => {
     const customer = verifyCustomerToken(req.headers.authorization);
     if (!customer) {
       res.status(401).json({ error: 'Необхідний вхід у кабінет покупця.' });
       return;
     }
-    const updated = updateCustomerProfile(customer.id, req.body ?? {});
-    if (!updated) {
-      res.status(404).json({ error: 'Профіль не знайдено.' });
+    const result = await updateCustomerProfile(customer.id, req.body ?? {});
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
       return;
     }
-    res.json({ customer: updated });
+    res.json({
+      customer: result.customer,
+      ...(result.token ? { token: result.token } : {}),
+      sheetSynced: result.sheetSynced,
+    });
+  });
+
+  // Public STO booking request (Cherkasy service) → Telegram admins + Google Sheet
+  router.post('/api/sto-booking', async (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await createStoBooking({
+      name: typeof body.name === 'string' ? body.name : '',
+      phone: typeof body.phone === 'string' ? body.phone : '',
+      vehicle: typeof body.vehicle === 'string' ? body.vehicle : '',
+      preferredDate: typeof body.preferredDate === 'string' ? body.preferredDate : '',
+      comment: typeof body.comment === 'string' ? body.comment : '',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({
+      ok: true,
+      bookingId: result.bookingId,
+      telegramSent: result.telegramSent,
+      sheetSynced: result.sheetSynced,
+    });
   });
 
   // Checkout endpoint — requires authenticated registered customer

@@ -1393,6 +1393,40 @@ async function pushToStoreSheet(scriptUrl, payload, timeoutMs = 7e3) {
     clearTimeout(timer);
   }
 }
+function escapeTelegramHtml(raw) {
+  return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+async function sendTelegramAdminNotification(lines) {
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
+  if (!botToken || !chatId) {
+    return { ok: false, skipped: true };
+  }
+  const text = lines.map((line) => escapeTelegramHtml(line)).join("\n");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        parse_mode: "HTML",
+        disable_web_page_preview: true
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Telegram HTTP ${res.status}` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043D\u0430\u0434\u0456\u0441\u043B\u0430\u0442\u0438 \u0441\u043F\u043E\u0432\u0456\u0449\u0435\u043D\u043D\u044F \u0432 Telegram." };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function saveSettingsToStoreSheet(scriptUrl, settings, timeoutMs = 7e3) {
   return pushToStoreSheet(
     scriptUrl,
@@ -1572,9 +1606,11 @@ var UTR_BROWSER_FINGERPRINT = "cdc_shop_web_client_01";
 var UTR_USER_AGENT = "CarDreamCustomShop/1.0";
 var UTR_ORIGIN = "https://order24-api.utr.ua";
 var UTR_BASE = UTR_ORIGIN;
-var AUTONOVA_AUTH = "https://api.autonovad.ua/dev/api/v1/auth/token";
+var AND_TOKEN_URL = "https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token";
+var AND_API_BASE = "https://api.autonovad.ua/dev/api/v1/wares";
+var AUTONOVA_AUTH = AND_TOKEN_URL;
 var AUTONOVA_BASE = "https://api.autonovad.ua/dev/api/v1";
-var AUTONOVA_KEYCLOAK_FALLBACK = "https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token";
+var AUTONOVA_API_AUTH_FALLBACK = "https://api.autonovad.ua/dev/api/v1/auth/token";
 var AUTONOVA_KEYCLOAK_CLIENT_ID = "and-gateway-swagger-client";
 function isUtrHostname(hostname) {
   const host = hostname.toLowerCase();
@@ -2401,7 +2437,44 @@ async function buildAutonovaHeaders(params) {
     const dataObj = asRecord(json.data);
     return typeof json.access_token === "string" && json.access_token.trim() || typeof json.token === "string" && json.token.trim() || typeof json.accessToken === "string" && json.accessToken.trim() || typeof dataObj?.access_token === "string" && dataObj.access_token.trim() || typeof dataObj?.token === "string" && dataObj.token.trim() || "";
   };
-  const jsonCandidates = Array.from(/* @__PURE__ */ new Set([apiTokenUrl, params.authUrl])).filter(
+  const kcCheck = validateExternalUrl(AND_TOKEN_URL);
+  if (kcCheck.ok) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const formBody = new URLSearchParams({
+        grant_type: "password",
+        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
+        username: params.login.trim(),
+        password: params.password
+      });
+      const authRes = await fetch(kcCheck.url.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json"
+        },
+        body: formBody.toString(),
+        signal: controller.signal
+      });
+      if (authRes.ok) {
+        const authJson = await authRes.json();
+        const token = extractToken(authJson);
+        if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS
+          });
+          headers.Authorization = `Bearer ${token}`;
+          return headers;
+        }
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const jsonCandidates = Array.from(/* @__PURE__ */ new Set([apiTokenUrl, AUTONOVA_API_AUTH_FALLBACK, params.authUrl])).filter(
     (u) => !u.includes("auth.autonovad.ua")
   );
   for (const url of jsonCandidates) {
@@ -2432,42 +2505,6 @@ async function buildAutonovaHeaders(params) {
           });
           headers.Authorization = `Bearer ${token}`;
           return headers;
-        }
-      }
-    } catch {
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  const kcCheck = validateExternalUrl(AUTONOVA_KEYCLOAK_FALLBACK);
-  if (kcCheck.ok) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5e3);
-    try {
-      const formBody = new URLSearchParams({
-        grant_type: "password",
-        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
-        username: params.login.trim(),
-        password: params.password
-      });
-      const authRes = await fetch(kcCheck.url.toString(), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json"
-        },
-        body: formBody.toString(),
-        signal: controller.signal
-      });
-      if (authRes.ok) {
-        const authJson = await authRes.json();
-        const token = extractToken(authJson);
-        if (token) {
-          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
-            token,
-            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS
-          });
-          headers.Authorization = `Bearer ${token}`;
         }
       }
     } catch {
@@ -2679,9 +2716,10 @@ async function queryAutonovaApiDetailed(params) {
   });
   let rawRows = [];
   let matchedTokenForImageCache = "";
+  const waresApiBase = catalogCheck.url.hostname.toLowerCase().includes("autonovad.ua") ? AND_API_BASE : `${baseUrl.replace(/\/+$/, "")}/wares`;
   if (isArticle) {
     const articleToken = normalizedCandidates[0];
-    const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
+    const articleSearchUrl = `${waresApiBase}/article/${encodeURIComponent(articleToken)}`;
     try {
       const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6e3);
       rawRows = collectUtrRows(payload);
@@ -2700,6 +2738,17 @@ async function queryAutonovaApiDetailed(params) {
     }
   } else {
     for (const candidate of normalizedCandidates) {
+      const directArticleUrl = `${waresApiBase}/article/${encodeURIComponent(candidate)}`;
+      try {
+        const payload = await fetchJsonWithTimeout(directArticleUrl, headers, 4500);
+        const rows = collectUtrRows(payload);
+        const parsed = rows.length > 0 ? rows : normalizeRows(payload);
+        if (parsed.length > 0 && isAutonovaShortWareRows(parsed)) {
+          rawRows = parsed;
+          break;
+        }
+      } catch {
+      }
       rawRows = await fetchAutonovaTextRowsForPhrase(
         baseUrl,
         catalogCheck.url,
@@ -2766,7 +2815,7 @@ async function queryAutonovaApiDetailed(params) {
       let clientDetail = null;
       const info = extractAutonovaShortWareInfo(row);
       if (params.clientId && info.partId) {
-        const priceUrl = `${baseUrl}/wares/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(info.partId)}?resultFilterCategory=3`;
+        const priceUrl = `${waresApiBase}/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(info.partId)}?resultFilterCategory=3`;
         try {
           const pricePayload = await fetchJsonWithTimeout(priceUrl, headers, 4e3);
           clientDetail = extractBestAutonovaClientOffer(pricePayload);
@@ -3782,7 +3831,8 @@ function toCustomerProfile(rec) {
     email: rec.email,
     authProvider: rec.authProvider || "local",
     createdAt: rec.createdAt,
-    savedDelivery: rec.savedDelivery
+    savedDelivery: rec.savedDelivery,
+    garage: Array.isArray(rec.garage) ? rec.garage : []
   };
 }
 async function registerCustomer(params) {
@@ -3965,15 +4015,79 @@ function verifyCustomerToken(authHeader) {
   const db = getDb();
   return db.customers.find((c) => c.id === claims.customerId) ?? null;
 }
-function updateCustomerProfile(customerId, updates) {
+function sanitizeGarageList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item;
+    const make = typeof obj.make === "string" ? obj.make.trim().slice(0, 60) : "";
+    const model = typeof obj.model === "string" ? obj.model.trim().slice(0, 60) : "";
+    if (!make || !model) continue;
+    const rawYear = Number(obj.year);
+    const year = Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2030 ? Math.round(rawYear) : null;
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 64) : `car-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`;
+    const engine = typeof obj.engine === "string" ? obj.engine.trim().slice(0, 80) : "";
+    const vin = typeof obj.vin === "string" ? normalizeVin(obj.vin).slice(0, 20) : "";
+    const plate = typeof obj.plate === "string" ? obj.plate.trim().toUpperCase().slice(0, 24) : "";
+    const note = typeof obj.note === "string" ? obj.note.trim().slice(0, 120) : "";
+    out.push({ id, make, model, year, engine, vin, plate, note });
+  }
+  return out;
+}
+async function updateCustomerProfile(customerId, updates) {
   const db = getDb();
   const record = db.customers.find((c) => c.id === customerId);
-  if (!record) return null;
-  if (typeof updates.firstName === "string" && updates.firstName.trim().length >= 2) {
-    record.firstName = updates.firstName.trim().slice(0, 60);
+  if (!record) return { ok: false, error: "\u041F\u0440\u043E\u0444\u0456\u043B\u044C \u043D\u0435 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u043E." };
+  if (typeof updates.firstName === "string") {
+    const clean = updates.firstName.trim();
+    if (clean.length < 2) {
+      return { ok: false, error: "\u0406\u043C\u02BC\u044F \u043C\u0430\u0454 \u043C\u0456\u0441\u0442\u0438\u0442\u0438 \u0449\u043E\u043D\u0430\u0439\u043C\u0435\u043D\u0448\u0435 2 \u0441\u0438\u043C\u0432\u043E\u043B\u0438." };
+    }
+    record.firstName = clean.slice(0, 60);
   }
-  if (typeof updates.lastName === "string" && updates.lastName.trim().length >= 2) {
-    record.lastName = updates.lastName.trim().slice(0, 60);
+  if (typeof updates.lastName === "string") {
+    const clean = updates.lastName.trim();
+    if (clean.length < 2) {
+      return { ok: false, error: "\u041F\u0440\u0456\u0437\u0432\u0438\u0449\u0435 \u043C\u0430\u0454 \u043C\u0456\u0441\u0442\u0438\u0442\u0438 \u0449\u043E\u043D\u0430\u0439\u043C\u0435\u043D\u0448\u0435 2 \u0441\u0438\u043C\u0432\u043E\u043B\u0438." };
+    }
+    record.lastName = clean.slice(0, 60);
+  }
+  if (typeof updates.phone === "string" && updates.phone.trim()) {
+    const cleanPhone = updates.phone.trim().slice(0, 40);
+    const norm = normalizePhone(cleanPhone);
+    if (norm.length < 10) {
+      return { ok: false, error: "\u0412\u043A\u0430\u0436\u0456\u0442\u044C \u043A\u043E\u0440\u0435\u043A\u0442\u043D\u0438\u0439 \u043D\u043E\u043C\u0435\u0440 \u0442\u0435\u043B\u0435\u0444\u043E\u043D\u0443." };
+    }
+    const duplicate = db.customers.find((c) => c.id !== record.id && c.normalizedPhone === norm);
+    if (duplicate) {
+      return { ok: false, error: "\u0426\u0435\u0439 \u043D\u043E\u043C\u0435\u0440 \u0442\u0435\u043B\u0435\u0444\u043E\u043D\u0443 \u0432\u0436\u0435 \u0432\u0438\u043A\u043E\u0440\u0438\u0441\u0442\u043E\u0432\u0443\u0454\u0442\u044C\u0441\u044F \u0456\u043D\u0448\u0438\u043C \u0430\u043A\u0430\u0443\u043D\u0442\u043E\u043C." };
+    }
+    record.phone = cleanPhone;
+    record.normalizedPhone = norm;
+  }
+  let passwordChanged = false;
+  if (typeof updates.newPassword === "string" && updates.newPassword.trim().length > 0) {
+    const newPass = updates.newPassword.trim();
+    if (newPass.length < 6) {
+      return { ok: false, error: "\u041D\u043E\u0432\u0438\u0439 \u043F\u0430\u0440\u043E\u043B\u044C \u043C\u0430\u0454 \u043C\u0456\u0441\u0442\u0438\u0442\u0438 \u0449\u043E\u043D\u0430\u0439\u043C\u0435\u043D\u0448\u0435 6 \u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432." };
+    }
+    if (newPass.length > 128) {
+      return { ok: false, error: "\u041D\u043E\u0432\u0438\u0439 \u043F\u0430\u0440\u043E\u043B\u044C \u0437\u0430\u043D\u0430\u0434\u0442\u043E \u0434\u043E\u0432\u0433\u0438\u0439." };
+    }
+    if (updates.confirmNewPassword !== void 0 && updates.confirmNewPassword.trim() !== newPass) {
+      return { ok: false, error: "\u041D\u043E\u0432\u0438\u0439 \u043F\u0430\u0440\u043E\u043B\u044C \u0442\u0430 \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043D\u043D\u044F \u043D\u0435 \u0437\u0431\u0456\u0433\u0430\u044E\u0442\u044C\u0441\u044F." };
+    }
+    const needsCurrentCheck = record.authProvider !== "google" || record.passwordSetByUser === true;
+    if (needsCurrentCheck) {
+      const current = typeof updates.currentPassword === "string" ? updates.currentPassword : "";
+      if (!current || !verifyPasswordHash(current, record.passwordHash)) {
+        return { ok: false, error: "\u041D\u0435\u0432\u0456\u0440\u043D\u0438\u0439 \u043F\u043E\u0442\u043E\u0447\u043D\u0438\u0439 \u043F\u0430\u0440\u043E\u043B\u044C." };
+      }
+    }
+    record.passwordHash = hashPassword(newPass);
+    record.passwordSetByUser = true;
+    passwordChanged = true;
   }
   if (updates.savedDelivery) {
     const d = updates.savedDelivery;
@@ -3985,8 +4099,97 @@ function updateCustomerProfile(customerId, updates) {
       branch: typeof d.branch === "string" ? d.branch.trim().slice(0, 160) : record.savedDelivery.branch
     };
   }
+  if (updates.garage !== void 0) {
+    record.garage = sanitizeGarageList(updates.garage);
+  }
   saveDb(db);
-  return toCustomerProfile(record);
+  let sheetSynced = false;
+  if (db.storeSheetScriptUrl) {
+    try {
+      const sheetRes = await pushToStoreSheet(db.storeSheetScriptUrl, {
+        action: "customer_profile_updated",
+        data: {
+          tab: "\u041F\u043E\u043A\u0443\u043F\u0446\u0456",
+          id: record.id,
+          firstName: record.firstName,
+          lastName: record.lastName,
+          phone: record.phone,
+          email: record.email || "",
+          deliveryMethod: record.savedDelivery.deliveryMethod,
+          city: record.savedDelivery.city,
+          branch: record.savedDelivery.branch,
+          garage: record.garage || [],
+          passwordHash: passwordChanged ? record.passwordHash : void 0,
+          passwordUpdated: passwordChanged,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        }
+      });
+      if (sheetRes.ok) {
+        sheetSynced = true;
+        const cur = getDb();
+        cur.storeSheetLastPush = (/* @__PURE__ */ new Date()).toISOString();
+        saveDb(cur);
+      }
+    } catch {
+      sheetSynced = false;
+    }
+  }
+  const freshToken = passwordChanged ? signToken({ role: "customer", customerId: record.id }, 1e3 * 60 * 60 * 24 * 30) : void 0;
+  return { ok: true, customer: toCustomerProfile(record), token: freshToken, sheetSynced };
+}
+async function createStoBooking(payload) {
+  const name = (payload.name || "").trim().slice(0, 100);
+  const phone = (payload.phone || "").trim().slice(0, 40);
+  const vehicle = (payload.vehicle || "").trim().slice(0, 140);
+  const preferredDate = (payload.preferredDate || "").trim().slice(0, 40);
+  const comment = (payload.comment || "").trim().slice(0, 600);
+  if (name.length < 2) {
+    return { ok: false, error: "\u0412\u043A\u0430\u0436\u0456\u0442\u044C \u0432\u0430\u0448\u0435 \u0456\u043C\u02BC\u044F (\u043C\u0456\u043D\u0456\u043C\u0443\u043C 2 \u0441\u0438\u043C\u0432\u043E\u043B\u0438)." };
+  }
+  if (normalizePhone(phone).length < 9) {
+    return { ok: false, error: "\u0412\u043A\u0430\u0436\u0456\u0442\u044C \u043A\u043E\u0440\u0435\u043A\u0442\u043D\u0438\u0439 \u043D\u043E\u043C\u0435\u0440 \u0442\u0435\u043B\u0435\u0444\u043E\u043D\u0443." };
+  }
+  if (vehicle.length < 2) {
+    return { ok: false, error: "\u0412\u043A\u0430\u0436\u0456\u0442\u044C \u0430\u0432\u0442\u043E \u0430\u0431\u043E \u0434\u0435\u0440\u0436\u043D\u043E\u043C\u0435\u0440." };
+  }
+  const bookingId = `STO-${Date.now().toString().slice(-6)}`;
+  const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  const db = getDb();
+  const [tgRes, sheetRes] = await Promise.all([
+    sendTelegramAdminNotification([
+      `\u{1F527} \u041D\u043E\u0432\u0438\u0439 \u0437\u0430\u043F\u0438\u0441 \u043D\u0430 \u0421\u0422\u041E (\u043C. \u0427\u0435\u0440\u043A\u0430\u0441\u0438) \u2014 ${bookingId}`,
+      `\u{1F464} \u0406\u043C\u02BC\u044F: ${name}`,
+      `\u{1F4DE} \u0422\u0435\u043B\u0435\u0444\u043E\u043D: ${phone}`,
+      `\u{1F697} \u0410\u0432\u0442\u043E / \u0434\u0435\u0440\u0436\u043D\u043E\u043C\u0435\u0440: ${vehicle}`,
+      `\u{1F4C5} \u0411\u0430\u0436\u0430\u043D\u0430 \u0434\u0430\u0442\u0430: ${preferredDate || "\u041D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u0430"}`,
+      `\u{1F4DD} \u0420\u043E\u0431\u043E\u0442\u0438 / \u043A\u043E\u043C\u0435\u043D\u0442\u0430\u0440: ${comment || "\u0411\u0435\u0437 \u043A\u043E\u043C\u0435\u043D\u0442\u0430\u0440\u044F"}`
+    ]),
+    db.storeSheetScriptUrl ? pushToStoreSheet(db.storeSheetScriptUrl, {
+      action: "sto_booking_created",
+      data: {
+        tab: "\u0417\u0430\u043F\u0438\u0441 \u043D\u0430 \u0421\u0422\u041E",
+        id: bookingId,
+        name,
+        phone,
+        vehicle,
+        preferredDate,
+        comment,
+        city: db.storefront.city || "\u0427\u0435\u0440\u043A\u0430\u0441\u0438",
+        createdAt
+      }
+    }) : Promise.resolve({ ok: false, error: "not_configured" })
+  ]);
+  if (sheetRes.ok) {
+    const cur = getDb();
+    cur.storeSheetLastPush = createdAt;
+    saveDb(cur);
+  }
+  return {
+    ok: true,
+    bookingId,
+    telegramSent: Boolean(tgRes.ok),
+    sheetSynced: Boolean(sheetRes.ok)
+  };
 }
 function getCustomerOrders(customerId) {
   const db = getDb();
@@ -4404,7 +4607,12 @@ async function searchCatalog(options) {
       supplierByKey.set(key, rec);
     }
   }
-  const supplierMatches = Array.from(supplierByKey.values()).filter((r) => !usedIds.has(r.id)).sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
+  const supplierMatches = Array.from(supplierByKey.values()).filter((r) => !usedIds.has(r.id)).sort((a, b) => {
+    const priceA = calculateRetailPrice(a, db.markupPercent);
+    const priceB = calculateRetailPrice(b, db.markupPercent);
+    if (priceA !== priceB) return priceA - priceB;
+    return a.deliveryDaysMin - b.deliveryDaysMin;
+  });
   const poolImageByBrandKey = /* @__PURE__ */ new Map();
   const poolImageByToken = /* @__PURE__ */ new Map();
   for (const d of discoveredArticles) {
@@ -5105,12 +5313,42 @@ async function handler(req, res) {
         sendJson(res, bodyResult.status, { error: bodyResult.error });
         return;
       }
-      const updated = updateCustomerProfile(customer.id, bodyResult.data);
-      if (!updated) {
-        sendJson(res, 404, { error: "\u041F\u0440\u043E\u0444\u0456\u043B\u044C \u043D\u0435 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u043E." });
+      const result = await updateCustomerProfile(customer.id, bodyResult.data);
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
         return;
       }
-      sendJson(res, 200, { customer: updated });
+      sendJson(res, 200, {
+        customer: result.customer,
+        ...result.token ? { token: result.token } : {},
+        sheetSynced: result.sheetSynced
+      });
+      return;
+    }
+    if (method === "POST" && pathname === "/api/sto-booking") {
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, bodyResult.status, { error: bodyResult.error });
+        return;
+      }
+      const b = bodyResult.data;
+      const result = await createStoBooking({
+        name: typeof b.name === "string" ? b.name : "",
+        phone: typeof b.phone === "string" ? b.phone : "",
+        vehicle: typeof b.vehicle === "string" ? b.vehicle : "",
+        preferredDate: typeof b.preferredDate === "string" ? b.preferredDate : "",
+        comment: typeof b.comment === "string" ? b.comment : ""
+      });
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 201, {
+        ok: true,
+        bookingId: result.bookingId,
+        telegramSent: result.telegramSent,
+        sheetSynced: result.sheetSynced
+      });
       return;
     }
     if (method === "POST" && pathname === "/api/orders") {

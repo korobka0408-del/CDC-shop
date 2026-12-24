@@ -1,9 +1,21 @@
-import { useEffect, useState } from 'react';
-import { Clock, Menu, ShoppingCart, User } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Car,
+  ChevronDown,
+  Clock,
+  LogOut,
+  Menu,
+  Package,
+  Settings,
+  ShoppingCart,
+  User,
+  Wrench,
+} from 'lucide-react';
 import type { CustomerProfile, StorefrontConfig } from '../types';
 import type { SelectedCar } from '../utils/carCatalog';
 import type { ShippingCutoffInfo } from '../utils/shippingCutoff';
 import { CdcMark } from './CdcMark';
+import type { CustomerCabinetTab } from './CustomerCabinetModal';
 import { StickySearchDock, type StickySearchMode } from './StickySearchDock';
 
 interface HeaderProps {
@@ -13,10 +25,12 @@ interface HeaderProps {
   cartCount: number;
   customer: CustomerProfile | null;
   onOpenCatalog: () => void;
+  onOpenStoBooking: () => void;
   onOpenCart: () => void;
-  onOpenCabinet: () => void;
+  onOpenAuth: () => void;
+  onOpenCabinet: (tab: CustomerCabinetTab) => void;
+  onLogout: () => void;
   onNavigateHome: () => void;
-  onFocusVin: () => void;
   isAdminRoute: boolean;
   activeSearchMode: StickySearchMode;
   onChangeSearchMode: (mode: StickySearchMode) => void;
@@ -40,10 +54,12 @@ export function Header({
   cartCount,
   customer,
   onOpenCatalog,
+  onOpenStoBooking,
   onOpenCart,
+  onOpenAuth,
   onOpenCabinet,
+  onLogout,
   onNavigateHome,
-  onFocusVin,
   isAdminRoute,
   activeSearchMode,
   onChangeSearchMode,
@@ -60,10 +76,35 @@ export function Header({
   stickyVinInputRef,
 }: HeaderProps) {
   const [logoFailed, setLogoFailed] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setLogoFailed(false);
   }, [storefront.logoUrl]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [userMenuOpen]);
+
+  const openCabinetTab = (tab: CustomerCabinetTab) => {
+    setUserMenuOpen(false);
+    onOpenCabinet(tab);
+  };
 
   return (
     <div className="sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-[#E2E6EC] shadow-sm">
@@ -76,16 +117,16 @@ export function Header({
       )}
 
       <header>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
-          {/* Zone 1: Minimalist ☰ menu trigger + Brand mark / custom emblem + single-line wordmark */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          {/* Left Zone: ☰ menu trigger + emblem + single-line store name */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
             <div className="relative group shrink-0">
               <button
                 type="button"
                 onClick={onOpenCatalog}
                 aria-label="Каталог запчастин"
                 title="Каталог запчастин"
-                className="inline-flex items-center justify-center w-10 h-10 -ml-2 text-[#111827] hover:bg-[#F1F5F9] active:scale-[0.98] rounded-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                className="inline-flex items-center justify-center w-10 h-10 -ml-1.5 sm:-ml-2 text-[#111827] hover:bg-[#F1F5F9] active:scale-[0.98] rounded-lg transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
               >
                 <Menu className="w-5 h-5" />
               </button>
@@ -103,7 +144,7 @@ export function Header({
                 e.preventDefault();
                 onNavigateHome();
               }}
-              className="flex items-center gap-2.5 text-base sm:text-xl font-extrabold tracking-tight text-[#111827] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded"
+              className="flex items-center gap-2 sm:gap-2.5 text-sm sm:text-xl font-extrabold tracking-tight text-[#111827] whitespace-nowrap min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded"
               style={{ fontFamily: 'var(--font-display)' }}
             >
               {storefront.logoUrl && !logoFailed ? (
@@ -112,87 +153,136 @@ export function Header({
                   alt={storefront.storeName}
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
-                  className="h-10 w-10 object-contain rounded shrink-0"
+                  className="h-8 w-8 sm:h-10 sm:w-10 object-contain rounded shrink-0"
                 />
               ) : isLoadingSettings ? (
-                <span aria-hidden="true" className="h-10 w-10 rounded shrink-0" />
+                <span aria-hidden="true" className="h-8 w-8 sm:h-10 sm:w-10 rounded shrink-0" />
               ) : (
                 <CdcMark />
               )}
-              <span>{storefront.storeName}</span>
+              <span className="truncate">{storefront.storeName}</span>
             </a>
           </div>
 
-          {/* Zone 2: Clean single-line nav links (no admin link shown to shoppers) */}
-          {!isAdminRoute ? (
-            <nav
-              aria-label="Основна навігація"
-              className="hidden md:flex items-center gap-7 text-sm font-medium text-[#4B5563]"
-            >
-              <a
-                href="#categories"
-                className="hover:text-[#111827] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-              >
-                Каталог
-              </a>
-              <button
-                type="button"
-                onClick={onFocusVin}
-                className="hover:text-[#111827] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Підбір за VIN
-              </button>
-              <a
-                href="#delivery"
-                className="hover:text-[#111827] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-              >
-                Доставка
-              </a>
-              <a
-                href="#contacts"
-                className="hover:text-[#111827] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
-              >
-                Контакти
-              </a>
-              {customer && (
+          {/* Right Zone: Strictly 3 key buttons on storefront */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {!isAdminRoute ? (
+              <>
+                {/* 1. STO Booking (Cherkasy) */}
                 <button
                   type="button"
-                  onClick={onOpenCabinet}
-                  className="inline-flex items-center gap-1.5 text-[#1D4ED8] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={onOpenStoBooking}
+                  title="Записатися на СТО (м. Черкаси)"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] min-h-[38px] sm:min-h-[40px]"
                 >
-                  <User className="w-3.5 h-3.5" />
-                  <span>{customer.firstName}</span>
+                  <Wrench className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                  <span className="hidden lg:inline">Записатися на СТО (м. Черкаси)</span>
+                  <span className="hidden sm:inline lg:hidden">СТО Черкаси</span>
                 </button>
-              )}
-            </nav>
-          ) : (
-            <div className="hidden md:flex items-center">
-              <a
-                href="/"
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigateHome();
-                }}
-                className="text-sm font-medium text-[#4B5563] hover:text-[#111827] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-              >
-                Повернутись до магазину
-              </a>
-            </div>
-          )}
 
-          {/* Zone 3: Single primary action */}
-          <div className="flex items-center shrink-0">
-            {!isAdminRoute ? (
-              <button
-                type="button"
-                onClick={onOpenCart}
-                aria-label="Відкрити кошик"
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#1D4ED8] min-h-[40px]"
-              >
-                <ShoppingCart className="w-4 h-4 shrink-0" />
-                <span>Кошик</span>
-                <span className="tabular-nums opacity-90">({cartCount})</span>
-              </button>
+                {/* 2. Cart with counter */}
+                <button
+                  type="button"
+                  onClick={onOpenCart}
+                  aria-label="Відкрити кошик"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#1D4ED8] min-h-[38px] sm:min-h-[40px]"
+                >
+                  <ShoppingCart className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Кошик</span>
+                  <span className="tabular-nums opacity-95">({cartCount})</span>
+                </button>
+
+                {/* 3. Customer Auth / Cabinet Dropdown */}
+                {!customer ? (
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    title="Увійти / Зареєструватися"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#1E293B] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] min-h-[38px] sm:min-h-[40px]"
+                  >
+                    <User className="w-4 h-4 text-[#475569] shrink-0" />
+                    <span className="hidden xl:inline">Увійти / Зареєструватися</span>
+                    <span className="hidden sm:inline xl:hidden">Увійти</span>
+                  </button>
+                ) : (
+                  <div className="relative shrink-0" ref={userMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setUserMenuOpen((prev) => !prev)}
+                      aria-haspopup="menu"
+                      aria-expanded={userMenuOpen}
+                      className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] min-h-[38px] sm:min-h-[40px]"
+                    >
+                      <User className="w-4 h-4 shrink-0" />
+                      <span className="hidden sm:inline max-w-[120px] truncate">
+                        {customer.firstName}
+                      </span>
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                          userMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {userMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Меню кабінету покупця"
+                        className="absolute right-0 top-full mt-2 w-60 bg-white border border-[#E2E6EC] rounded-xl shadow-xl py-1.5 z-50"
+                      >
+                        <div className="px-3.5 py-2 border-b border-[#F1F5F9]">
+                          <p className="text-xs font-bold text-[#111827] truncate">
+                            {customer.firstName} {customer.lastName}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] font-mono truncate">
+                            {customer.phone || customer.email || ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openCabinetTab('orders')}
+                          className="w-full px-3.5 py-2 text-left text-sm text-[#1E293B] hover:bg-[#F1F5F9] flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Package className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                          <span>Мої замовлення</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openCabinetTab('garage')}
+                          className="w-full px-3.5 py-2 text-left text-sm text-[#1E293B] hover:bg-[#F1F5F9] flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Car className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                          <span>Мій гараж (Авто та VIN)</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => openCabinetTab('profile')}
+                          className="w-full px-3.5 py-2 text-left text-sm text-[#1E293B] hover:bg-[#F1F5F9] flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Settings className="w-4 h-4 text-[#475569] shrink-0" />
+                          <span>Налаштування профілю</span>
+                        </button>
+                        <div className="my-1 border-t border-[#F1F5F9]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setUserMenuOpen(false);
+                            onLogout();
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-sm text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <LogOut className="w-4 h-4 shrink-0" />
+                          <span>Вийти</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             ) : (
               <a
                 href="/"

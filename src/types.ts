@@ -172,6 +172,17 @@ export interface CustomerDeliveryDefaults {
   branch: string;
 }
 
+export interface CustomerGarageCar {
+  id: string;
+  make: string;
+  model: string;
+  year: number | null;
+  engine?: string;
+  vin?: string;
+  plate?: string;
+  note?: string;
+}
+
 export interface CustomerProfile {
   id: string;
   firstName: string;
@@ -181,6 +192,15 @@ export interface CustomerProfile {
   authProvider?: 'local' | 'google';
   createdAt: string;
   savedDelivery: CustomerDeliveryDefaults;
+  garage?: CustomerGarageCar[];
+}
+
+export interface StoBookingPayload {
+  name: string;
+  phone: string;
+  vehicle: string;
+  preferredDate: string;
+  comment: string;
 }
 
 export interface CustomerOrderSummary {

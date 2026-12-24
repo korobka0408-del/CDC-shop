@@ -19,6 +19,7 @@ import {
   authenticateAdminAsync,
   buildPersistedSettingsSnapshot,
   createOrder,
+  createStoBooking,
   deleteOrder,
   getActiveWarehouseGroups,
   getAdminSettingsResponse,
@@ -350,12 +351,43 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         sendJson(res, bodyResult.status, { error: bodyResult.error });
         return;
       }
-      const updated = updateCustomerProfile(customer.id, bodyResult.data);
-      if (!updated) {
-        sendJson(res, 404, { error: 'Профіль не знайдено.' });
+      const result = await updateCustomerProfile(customer.id, bodyResult.data);
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
         return;
       }
-      sendJson(res, 200, { customer: updated });
+      sendJson(res, 200, {
+        customer: result.customer,
+        ...(result.token ? { token: result.token } : {}),
+        sheetSynced: result.sheetSynced,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/sto-booking') {
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, bodyResult.status, { error: bodyResult.error });
+        return;
+      }
+      const b = bodyResult.data;
+      const result = await createStoBooking({
+        name: typeof b.name === 'string' ? b.name : '',
+        phone: typeof b.phone === 'string' ? b.phone : '',
+        vehicle: typeof b.vehicle === 'string' ? b.vehicle : '',
+        preferredDate: typeof b.preferredDate === 'string' ? b.preferredDate : '',
+        comment: typeof b.comment === 'string' ? b.comment : '',
+      });
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 201, {
+        ok: true,
+        bookingId: result.bookingId,
+        telegramSent: result.telegramSent,
+        sheetSynced: result.sheetSynced,
+      });
       return;
     }
 

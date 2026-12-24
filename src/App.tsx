@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminView } from './components/AdminView';
 import { CartDrawer } from './components/CartDrawer';
 import { CatalogDrawer, type CatalogDrawerSelection } from './components/CatalogDrawer';
-import { CustomerCabinetModal } from './components/CustomerCabinetModal';
+import { CustomerAuthModal } from './components/CustomerAuthModal';
+import { CustomerCabinetModal, type CustomerCabinetTab } from './components/CustomerCabinetModal';
 import { Header } from './components/Header';
 import { ProductModal } from './components/ProductModal';
 import { SeoHead } from './components/SeoHead';
+import { StoBookingModal } from './components/StoBookingModal';
 import type { StickySearchMode } from './components/StickySearchDock';
 import { StorefrontView } from './components/StorefrontView';
 import {
@@ -13,6 +15,7 @@ import {
   type ActiveVinVehicle,
   type CartItem,
   type CategoryId,
+  type CustomerGarageCar,
   type CustomerOrderSummary,
   type CustomerProfile,
   type PublicProduct,
@@ -65,6 +68,46 @@ const SELECTED_CAR_STORAGE_KEY = 'cdc_selected_car_v1';
 const STOREFRONT_STORAGE_KEY = 'cdc_shop_settings';
 const LEGACY_STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
 const GOOGLE_CLIENT_ID_STORAGE_KEY = 'cdc_google_oauth_client_id';
+const CUSTOMER_TOKEN_STORAGE_KEY = 'cdc_customer_token_v1';
+const CUSTOMER_PROFILE_STORAGE_KEY = 'cdc_customer_profile_v1';
+
+function loadInitialCustomerToken(): string | null {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_TOKEN_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadInitialCustomerProfile(): CustomerProfile | null {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_PROFILE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CustomerProfile;
+    if (!parsed || typeof parsed.id !== 'string' || typeof parsed.firstName !== 'string') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function persistCustomerSession(token: string | null, profile: CustomerProfile | null) {
+  try {
+    if (token) {
+      localStorage.setItem(CUSTOMER_TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(CUSTOMER_TOKEN_STORAGE_KEY);
+    }
+    if (profile) {
+      localStorage.setItem(CUSTOMER_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    } else {
+      localStorage.removeItem(CUSTOMER_PROFILE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadInitialGoogleClientId(): string {
   try {
@@ -219,11 +262,14 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
 
-  // Customer session kept strictly in React memory
-  const [customerToken, setCustomerToken] = useState<string | null>(null);
-  const [customer, setCustomer] = useState<CustomerProfile | null>(null);
+  // Customer session persisted in localStorage (JWT token + public profile only, never passwords)
+  const [customerToken, setCustomerToken] = useState<string | null>(loadInitialCustomerToken);
+  const [customer, setCustomer] = useState<CustomerProfile | null>(loadInitialCustomerProfile);
   const [customerOrders, setCustomerOrders] = useState<CustomerOrderSummary[]>([]);
   const [cabinetOpen, setCabinetOpen] = useState(false);
+  const [cabinetInitialTab, setCabinetInitialTab] = useState<CustomerCabinetTab>('orders');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [stoModalOpen, setStoModalOpen] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
 
@@ -282,6 +328,34 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [selectedCar]);
+
+  // Silently refresh customer profile & orders when a saved JWT token exists
+  useEffect(() => {
+    const token = loadInitialCustomerToken();
+    if (!token) return;
+    fetch('/api/customer/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => {
+        if (res.status === 401) {
+          setCustomerToken(null);
+          setCustomer(null);
+          setCustomerOrders([]);
+          persistCustomerSession(null, null);
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
+      .then((data) => {
+        if (data?.customer) {
+          const profile = data.customer as CustomerProfile;
+          setCustomer(profile);
+          setCustomerOrders((data.orders || []) as CustomerOrderSummary[]);
+          persistCustomerSession(token, profile);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const recordSearchHistory = useCallback((raw: string) => {
     const trimmed = raw.trim();
@@ -671,14 +745,6 @@ export default function App() {
     setActiveHeading(null);
   }, []);
 
-  const handleFocusVin = useCallback(() => {
-    if (isAdminRoute) {
-      navigate('/');
-    }
-    setActiveSearchMode('vin');
-    setTimeout(() => stickyVinInputRef.current?.focus(), 140);
-  }, [isAdminRoute, navigate]);
-
   const handleSelectCatalogItem = useCallback(
     ({ query, group, heading, chips }: CatalogDrawerSelection) => {
       dismissActiveVin();
@@ -762,10 +828,21 @@ export default function App() {
         cartCount={cartCount}
         customer={customer}
         onOpenCatalog={handleOpenCatalogMenu}
+        onOpenStoBooking={() => setStoModalOpen(true)}
         onOpenCart={() => setCartOpen(true)}
-        onOpenCabinet={() => setCabinetOpen(true)}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenCabinet={(tab) => {
+          setCabinetInitialTab(tab);
+          setCabinetOpen(true);
+        }}
+        onLogout={() => {
+          setCustomerToken(null);
+          setCustomer(null);
+          setCustomerOrders([]);
+          persistCustomerSession(null, null);
+          showToast('Ви вийшли з кабінету покупця.');
+        }}
         onNavigateHome={handleNavigateHomeReset}
-        onFocusVin={handleFocusVin}
         isAdminRoute={isAdminRoute}
         activeSearchMode={activeSearchMode}
         onChangeSearchMode={setActiveSearchMode}
@@ -863,29 +940,80 @@ export default function App() {
           setCustomerToken(tok);
           setCustomer(profile);
           setCustomerOrders(orders);
+          persistCustomerSession(tok, profile);
           showToast(`Вітаємо, ${profile.firstName}!`);
         }}
         onOrderCreated={(profile, orders) => {
           setCustomer(profile);
           setCustomerOrders(orders);
+          persistCustomerSession(customerToken, profile);
         }}
-        onOpenCabinet={() => setCabinetOpen(true)}
+        onOpenCabinet={() => {
+          setCabinetInitialTab('orders');
+          setCabinetOpen(true);
+        }}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
         onClearCart={() => setCart([])}
       />
 
+      <CustomerAuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        googleOAuthClientId={googleOAuthClientId}
+        onAuthenticated={(tok, profile, orders) => {
+          setCustomerToken(tok);
+          setCustomer(profile);
+          setCustomerOrders(orders);
+          persistCustomerSession(tok, profile);
+          showToast(`Вітаємо, ${profile.firstName}!`);
+        }}
+      />
+
+      <StoBookingModal
+        open={stoModalOpen}
+        onClose={() => setStoModalOpen(false)}
+        storefront={storefront}
+        customer={customer}
+        selectedCar={selectedCar}
+        activeVin={activeVin}
+      />
+
       <CustomerCabinetModal
         open={cabinetOpen}
+        initialTab={cabinetInitialTab}
         onClose={() => setCabinetOpen(false)}
         customer={customer}
         customerToken={customerToken}
         orders={customerOrders}
-        onProfileUpdated={setCustomer}
+        onProfileUpdated={(profile) => {
+          setCustomer(profile);
+          persistCustomerSession(customerToken, profile);
+        }}
+        onTokenRefreshed={(newTok) => {
+          setCustomerToken(newTok);
+          persistCustomerSession(newTok, customer);
+        }}
+        onSelectGarageCar={(car: CustomerGarageCar) => {
+          if (car.vin && isValidVinInput(car.vin)) {
+            handleDecodeVinFromSticky(car.vin);
+          } else {
+            handleSelectCar(
+              {
+                year: car.year || new Date().getFullYear(),
+                make: car.make,
+                model: car.model,
+                engine: car.engine || '',
+              },
+              ''
+            );
+          }
+        }}
         onLogout={() => {
           setCustomerToken(null);
           setCustomer(null);
           setCustomerOrders([]);
+          persistCustomerSession(null, null);
           showToast('Ви вийшли з кабінету покупця.');
         }}
       />

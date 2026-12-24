@@ -15,6 +15,7 @@ import {
   type CategoryId,
   type CreateOrderPayload,
   type CustomerDeliveryDefaults,
+  type CustomerGarageCar,
   type CustomerOrderSummary,
   type CustomerProfile,
   type DeliveryMethod,
@@ -22,6 +23,7 @@ import {
   type OrderStatus,
   type PartSource,
   type PublicProduct,
+  type StoBookingPayload,
   type StorefrontConfig,
   type UniqueTradeMode,
 } from '../src/types';
@@ -40,6 +42,7 @@ import {
   queryUniqueTradeApi,
   queryUniqueTradeByArticles,
   saveSettingsToStoreSheet,
+  sendTelegramAdminNotification,
 } from './integrations';
 import { decodeVin, decodeVinAsync, isLikelyVin, normalizeVin } from './vin';
 import {
@@ -75,6 +78,8 @@ interface CustomerRecord {
   passwordHash: string;
   createdAt: string;
   savedDelivery: CustomerDeliveryDefaults;
+  garage?: CustomerGarageCar[];
+  passwordSetByUser?: boolean;
 }
 
 interface ServerDb {
@@ -770,6 +775,7 @@ function toCustomerProfile(rec: CustomerRecord): CustomerProfile {
     authProvider: rec.authProvider || 'local',
     createdAt: rec.createdAt,
     savedDelivery: rec.savedDelivery,
+    garage: Array.isArray(rec.garage) ? rec.garage : [],
   };
 }
 
@@ -1000,23 +1006,107 @@ export function verifyCustomerToken(authHeader?: string): CustomerRecord | null 
   return db.customers.find((c) => c.id === claims.customerId) ?? null;
 }
 
-export function updateCustomerProfile(
+function sanitizeGarageList(raw: unknown): CustomerGarageCar[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CustomerGarageCar[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const make = typeof obj.make === 'string' ? obj.make.trim().slice(0, 60) : '';
+    const model = typeof obj.model === 'string' ? obj.model.trim().slice(0, 60) : '';
+    if (!make || !model) continue;
+    const rawYear = Number(obj.year);
+    const year = Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2030 ? Math.round(rawYear) : null;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim().slice(0, 64)
+        : `car-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const engine = typeof obj.engine === 'string' ? obj.engine.trim().slice(0, 80) : '';
+    const vin = typeof obj.vin === 'string' ? normalizeVin(obj.vin).slice(0, 20) : '';
+    const plate = typeof obj.plate === 'string' ? obj.plate.trim().toUpperCase().slice(0, 24) : '';
+    const note = typeof obj.note === 'string' ? obj.note.trim().slice(0, 120) : '';
+    out.push({ id, make, model, year, engine, vin, plate, note });
+  }
+  return out;
+}
+
+export async function updateCustomerProfile(
   customerId: string,
   updates: {
     firstName?: string;
     lastName?: string;
+    phone?: string;
     savedDelivery?: Partial<CustomerDeliveryDefaults>;
+    garage?: unknown;
+    currentPassword?: string;
+    newPassword?: string;
+    confirmNewPassword?: string;
   }
-): CustomerProfile | null {
+): Promise<
+  | { ok: true; customer: CustomerProfile; token?: string; sheetSynced: boolean }
+  | { ok: false; error: string }
+> {
   const db = getDb();
   const record = db.customers.find((c) => c.id === customerId);
-  if (!record) return null;
-  if (typeof updates.firstName === 'string' && updates.firstName.trim().length >= 2) {
-    record.firstName = updates.firstName.trim().slice(0, 60);
+  if (!record) return { ok: false, error: 'Профіль не знайдено.' };
+
+  if (typeof updates.firstName === 'string') {
+    const clean = updates.firstName.trim();
+    if (clean.length < 2) {
+      return { ok: false, error: 'Імʼя має містити щонайменше 2 символи.' };
+    }
+    record.firstName = clean.slice(0, 60);
   }
-  if (typeof updates.lastName === 'string' && updates.lastName.trim().length >= 2) {
-    record.lastName = updates.lastName.trim().slice(0, 60);
+  if (typeof updates.lastName === 'string') {
+    const clean = updates.lastName.trim();
+    if (clean.length < 2) {
+      return { ok: false, error: 'Прізвище має містити щонайменше 2 символи.' };
+    }
+    record.lastName = clean.slice(0, 60);
   }
+
+  if (typeof updates.phone === 'string' && updates.phone.trim()) {
+    const cleanPhone = updates.phone.trim().slice(0, 40);
+    const norm = normalizePhone(cleanPhone);
+    if (norm.length < 10) {
+      return { ok: false, error: 'Вкажіть коректний номер телефону.' };
+    }
+    const duplicate = db.customers.find((c) => c.id !== record.id && c.normalizedPhone === norm);
+    if (duplicate) {
+      return { ok: false, error: 'Цей номер телефону вже використовується іншим акаунтом.' };
+    }
+    record.phone = cleanPhone;
+    record.normalizedPhone = norm;
+  }
+
+  let passwordChanged = false;
+  if (typeof updates.newPassword === 'string' && updates.newPassword.trim().length > 0) {
+    const newPass = updates.newPassword.trim();
+    if (newPass.length < 6) {
+      return { ok: false, error: 'Новий пароль має містити щонайменше 6 символів.' };
+    }
+    if (newPass.length > 128) {
+      return { ok: false, error: 'Новий пароль занадто довгий.' };
+    }
+    if (
+      updates.confirmNewPassword !== undefined &&
+      updates.confirmNewPassword.trim() !== newPass
+    ) {
+      return { ok: false, error: 'Новий пароль та підтвердження не збігаються.' };
+    }
+    const needsCurrentCheck =
+      record.authProvider !== 'google' || record.passwordSetByUser === true;
+    if (needsCurrentCheck) {
+      const current = typeof updates.currentPassword === 'string' ? updates.currentPassword : '';
+      if (!current || !verifyPasswordHash(current, record.passwordHash)) {
+        return { ok: false, error: 'Невірний поточний пароль.' };
+      }
+    }
+    record.passwordHash = hashPassword(newPass);
+    record.passwordSetByUser = true;
+    passwordChanged = true;
+  }
+
   if (updates.savedDelivery) {
     const d = updates.savedDelivery;
     const validMethods: DeliveryMethod[] = ['nova-poshta', 'ukrposhta', 'meest', 'pickup-cherkasy'];
@@ -1034,8 +1124,120 @@ export function updateCustomerProfile(
         typeof d.branch === 'string' ? d.branch.trim().slice(0, 160) : record.savedDelivery.branch,
     };
   }
+
+  if (updates.garage !== undefined) {
+    record.garage = sanitizeGarageList(updates.garage);
+  }
+
   saveDb(db);
-  return toCustomerProfile(record);
+
+  let sheetSynced = false;
+  if (db.storeSheetScriptUrl) {
+    try {
+      const sheetRes = await pushToStoreSheet(db.storeSheetScriptUrl, {
+        action: 'customer_profile_updated',
+        data: {
+          tab: 'Покупці',
+          id: record.id,
+          firstName: record.firstName,
+          lastName: record.lastName,
+          phone: record.phone,
+          email: record.email || '',
+          deliveryMethod: record.savedDelivery.deliveryMethod,
+          city: record.savedDelivery.city,
+          branch: record.savedDelivery.branch,
+          garage: record.garage || [],
+          passwordHash: passwordChanged ? record.passwordHash : undefined,
+          passwordUpdated: passwordChanged,
+          updatedAt: new Date().toISOString(),
+        },
+      });
+      if (sheetRes.ok) {
+        sheetSynced = true;
+        const cur = getDb();
+        cur.storeSheetLastPush = new Date().toISOString();
+        saveDb(cur);
+      }
+    } catch {
+      sheetSynced = false;
+    }
+  }
+
+  const freshToken = passwordChanged
+    ? signToken({ role: 'customer', customerId: record.id }, 1000 * 60 * 60 * 24 * 30)
+    : undefined;
+
+  return { ok: true, customer: toCustomerProfile(record), token: freshToken, sheetSynced };
+}
+
+export async function createStoBooking(payload: StoBookingPayload): Promise<
+  | {
+      ok: true;
+      bookingId: string;
+      telegramSent: boolean;
+      sheetSynced: boolean;
+    }
+  | { ok: false; error: string }
+> {
+  const name = (payload.name || '').trim().slice(0, 100);
+  const phone = (payload.phone || '').trim().slice(0, 40);
+  const vehicle = (payload.vehicle || '').trim().slice(0, 140);
+  const preferredDate = (payload.preferredDate || '').trim().slice(0, 40);
+  const comment = (payload.comment || '').trim().slice(0, 600);
+
+  if (name.length < 2) {
+    return { ok: false, error: 'Вкажіть ваше імʼя (мінімум 2 символи).' };
+  }
+  if (normalizePhone(phone).length < 9) {
+    return { ok: false, error: 'Вкажіть коректний номер телефону.' };
+  }
+  if (vehicle.length < 2) {
+    return { ok: false, error: 'Вкажіть авто або держномер.' };
+  }
+
+  const bookingId = `STO-${Date.now().toString().slice(-6)}`;
+  const createdAt = new Date().toISOString();
+  const db = getDb();
+
+  const [tgRes, sheetRes] = await Promise.all([
+    sendTelegramAdminNotification([
+      `🔧 Новий запис на СТО (м. Черкаси) — ${bookingId}`,
+      `👤 Імʼя: ${name}`,
+      `📞 Телефон: ${phone}`,
+      `🚗 Авто / держномер: ${vehicle}`,
+      `📅 Бажана дата: ${preferredDate || 'Не вказана'}`,
+      `📝 Роботи / коментар: ${comment || 'Без коментаря'}`,
+    ]),
+    db.storeSheetScriptUrl
+      ? pushToStoreSheet(db.storeSheetScriptUrl, {
+          action: 'sto_booking_created',
+          data: {
+            tab: 'Запис на СТО',
+            id: bookingId,
+            name,
+            phone,
+            vehicle,
+            preferredDate,
+            comment,
+            city: db.storefront.city || 'Черкаси',
+            createdAt,
+          },
+        })
+      : Promise.resolve({ ok: false as const, error: 'not_configured' }),
+  ]);
+
+  if (sheetRes.ok) {
+    const cur = getDb();
+    cur.storeSheetLastPush = createdAt;
+    saveDb(cur);
+  }
+
+  return {
+    ok: true,
+    bookingId,
+    telegramSent: Boolean(tgRes.ok),
+    sheetSynced: Boolean(sheetRes.ok),
+  };
 }
 
 export function getCustomerOrders(customerId: string): CustomerOrderSummary[] {
@@ -1621,7 +1823,12 @@ export async function searchCatalog(options: {
 
   const supplierMatches = Array.from(supplierByKey.values())
     .filter((r) => !usedIds.has(r.id))
-    .sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
+    .sort((a, b) => {
+      const priceA = calculateRetailPrice(a, db.markupPercent);
+      const priceB = calculateRetailPrice(b, db.markupPercent);
+      if (priceA !== priceB) return priceA - priceB;
+      return a.deliveryDaysMin - b.deliveryDaysMin;
+    });
 
   // Build cross-supplier image map from discovered ShortWare rows + ALL offers returned in supplierPool
   const poolImageByBrandKey = new Map<string, string>();
