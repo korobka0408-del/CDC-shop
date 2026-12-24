@@ -145,13 +145,13 @@ export function ProductVisual({
 
   if (variant === 'card') {
     return (
-      <div className={`w-full h-56 bg-white border-b border-[#F1F5F9] flex items-center justify-center overflow-hidden ${className}`}>
+      <div className={`w-full bg-white border-b border-[#F1F5F9] flex items-center justify-center overflow-hidden ${className}`}>
         <img
           src={trimmed}
           alt={alt}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="w-full h-full object-contain p-2"
+          className="w-full h-44 object-contain p-3"
           loading="lazy"
         />
       </div>

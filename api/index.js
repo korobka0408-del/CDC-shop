@@ -401,6 +401,8 @@ var IMAGE_STRING_KEYS = [
   "image",
   "imageUrl",
   "image_url",
+  "ImageId",
+  "imageId",
   "photo",
   "photoUrl",
   "picture",
@@ -567,15 +569,24 @@ async function fetchUtrDetailImage(itemId, headers) {
     return cached.url || void 0;
   }
   const encId = encodeURIComponent(cleanId);
-  const endpoints = [
-    `${UTR_ORIGIN}/api/wares/${encId}`,
-    `${UTR_ORIGIN}/api/detail/${encId}`
+  const numericId = Number(cleanId);
+  const detailIdPayload = Number.isFinite(numericId) && String(numericId) === cleanId ? numericId : cleanId;
+  const requests = [
+    { url: `${UTR_ORIGIN}/api/wares/${encId}`, method: "GET" },
+    { url: `${UTR_ORIGIN}/api/detail/${encId}`, method: "GET" },
+    { url: `${UTR_ORIGIN}/api/detail`, method: "POST", body: { id: detailIdPayload } },
+    { url: `${UTR_ORIGIN}/api/search`, method: "POST", body: { details: [{ id: detailIdPayload }] } }
   ];
-  for (const url of endpoints) {
+  for (const req of requests) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3e3);
     try {
-      const res = await fetch(url, { headers, signal: controller.signal });
+      const res = await fetch(req.url, {
+        method: req.method,
+        headers: req.body ? { ...headers, "Content-Type": "application/json" } : headers,
+        body: req.body ? JSON.stringify(req.body) : void 0,
+        signal: controller.signal
+      });
       if (!res.ok) continue;
       const json = await res.json();
       const found = findDeepImageUrl(json, UTR_ORIGIN);
@@ -995,8 +1006,9 @@ var UTR_BROWSER_FINGERPRINT = "cdc_shop_web_client_01";
 var UTR_USER_AGENT = "CarDreamCustomShop/1.0";
 var UTR_ORIGIN = "https://order24-api.utr.ua";
 var UTR_BASE = UTR_ORIGIN;
-var AUTONOVA_AUTH = "https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token";
+var AUTONOVA_AUTH = "https://api.autonovad.ua/dev/api/v1/auth/token";
 var AUTONOVA_BASE = "https://api.autonovad.ua/dev/api/v1";
+var AUTONOVA_KEYCLOAK_FALLBACK = "https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token";
 var AUTONOVA_KEYCLOAK_CLIENT_ID = "and-gateway-swagger-client";
 function isUtrHostname(hostname) {
   const host = hostname.toLowerCase();
@@ -1020,7 +1032,7 @@ function normalizeAutonovaUrls(rawAuthUrl, rawCatalogUrl) {
     const check = validateExternalUrl(rawAuthUrl.trim());
     if (check.ok) {
       const host = check.url.hostname.toLowerCase();
-      if (host === "auth.autonovad.ua" || !host.includes("autonovad.ua")) {
+      if (host.startsWith("api.") || host === "auth.autonovad.ua" || !host.includes("autonovad.ua")) {
         authUrl = check.url.toString();
       }
     }
@@ -1146,6 +1158,8 @@ function collectUtrRows(payload) {
   if (!obj) return out;
   const arrayKeys = [
     "details",
+    "WareListItem",
+    "wareListItem",
     "wares",
     "items",
     "products",
@@ -1567,8 +1581,51 @@ async function buildAutonovaHeaders(params) {
     headers.Authorization = `Bearer ${cached.token}`;
     return headers;
   }
-  const authCheck = validateExternalUrl(params.authUrl);
-  if (authCheck.ok) {
+  const apiTokenUrl = params.baseUrl ? `${params.baseUrl.replace(/\/+$/, "")}/auth/token` : AUTONOVA_AUTH;
+  const extractToken = (json) => {
+    const dataObj = asRecord(json.data);
+    return typeof json.access_token === "string" && json.access_token.trim() || typeof json.token === "string" && json.token.trim() || typeof json.accessToken === "string" && json.accessToken.trim() || typeof dataObj?.access_token === "string" && dataObj.access_token.trim() || typeof dataObj?.token === "string" && dataObj.token.trim() || "";
+  };
+  const jsonCandidates = Array.from(/* @__PURE__ */ new Set([apiTokenUrl, params.authUrl])).filter(
+    (u) => !u.includes("auth.autonovad.ua")
+  );
+  for (const url of jsonCandidates) {
+    const authCheck = validateExternalUrl(url);
+    if (!authCheck.ok) continue;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const authRes = await fetch(authCheck.url.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          username: params.login.trim(),
+          password: params.password
+        }),
+        signal: controller.signal
+      });
+      if (authRes.ok) {
+        const authJson = await authRes.json();
+        const token = extractToken(authJson);
+        if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS
+          });
+          headers.Authorization = `Bearer ${token}`;
+          return headers;
+        }
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const kcCheck = validateExternalUrl(AUTONOVA_KEYCLOAK_FALLBACK);
+  if (kcCheck.ok) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5e3);
     try {
@@ -1578,7 +1635,7 @@ async function buildAutonovaHeaders(params) {
         username: params.login.trim(),
         password: params.password
       });
-      const authRes = await fetch(authCheck.url.toString(), {
+      const authRes = await fetch(kcCheck.url.toString(), {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
@@ -1589,8 +1646,7 @@ async function buildAutonovaHeaders(params) {
       });
       if (authRes.ok) {
         const authJson = await authRes.json();
-        const dataObj = asRecord(authJson.data);
-        const token = typeof authJson.access_token === "string" && authJson.access_token.trim() || typeof authJson.token === "string" && authJson.token.trim() || typeof authJson.accessToken === "string" && authJson.accessToken.trim() || typeof dataObj?.access_token === "string" && dataObj.access_token.trim() || typeof dataObj?.token === "string" && dataObj.token.trim() || "";
+        const token = extractToken(authJson);
         if (token) {
           AUTONOVA_TOKEN_CACHE.set(cacheKey, {
             token,
@@ -1606,72 +1662,114 @@ async function buildAutonovaHeaders(params) {
   }
   return headers;
 }
+var AUTONOVA_ARTICLE_ROWS_CACHE = /* @__PURE__ */ new Map();
+function normalizeBrandToken(brand) {
+  return brand.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, "");
+}
+function brandsMatchFuzzy(a, b) {
+  const na = normalizeBrandToken(a);
+  const nb = normalizeBrandToken(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length >= 3 && nb.length >= 3) {
+    if (na.includes(nb) || nb.includes(na)) return true;
+  }
+  const firstA = a.toUpperCase().split(/[\s/\-_]+/)[0] || "";
+  const firstB = b.toUpperCase().split(/[\s/\-_]+/)[0] || "";
+  return firstA.length >= 3 && firstA === firstB;
+}
+function pickBestAutonovaRowImage(rows, targetBrand) {
+  if (rows.length === 0) return void 0;
+  if (targetBrand) {
+    const matched = rows.find((r) => r.image && brandsMatchFuzzy(r.brand, targetBrand));
+    if (matched) return matched.image;
+  }
+  const firstWithImage = rows.find((r) => Boolean(r.image));
+  return firstWithImage?.image || void 0;
+}
 async function lookupAutonovaImagesByArticles(params) {
   const result = {};
-  if (!params.login || !params.password || params.articles.length === 0) return result;
-  const uniqueKeys = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const raw of params.articles) {
-    const clean = raw.trim().replace(/\s+/g, "");
+  if (!params.login || !params.password) return result;
+  const targetList = [];
+  const rawTargets = params.targets && params.targets.length > 0 ? params.targets : (params.articles || []).map((article) => ({ article, brand: "" }));
+  const articlesToFetch = [];
+  const seenFetch = /* @__PURE__ */ new Set();
+  for (const t of rawTargets) {
+    const clean = (t.article || "").trim().replace(/\s+/g, "");
     const norm = normalizeArticleCacheKey(clean);
-    if (clean.length < 3 || !norm || seen.has(norm)) continue;
-    seen.add(norm);
-    const cached = AUTONOVA_IMAGE_CACHE.get(norm);
-    if (cached && cached.expiresAt > Date.now()) {
-      if (cached.url) result[norm] = cached.url;
+    if (clean.length < 3 || !norm) continue;
+    const brand = (t.brand || "").trim();
+    targetList.push({ article: clean, brand, norm });
+    const cachedRows = AUTONOVA_ARTICLE_ROWS_CACHE.get(norm);
+    if (cachedRows && cachedRows.expiresAt > Date.now()) {
       continue;
     }
-    uniqueKeys.push({ raw: clean, norm });
-    if (uniqueKeys.length >= 10) break;
+    if (!seenFetch.has(norm) && articlesToFetch.length < 10) {
+      seenFetch.add(norm);
+      articlesToFetch.push({ raw: clean, norm });
+    }
   }
-  if (uniqueKeys.length === 0) return result;
-  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
-  const catalogCheck = validateExternalUrl(baseUrl);
-  if (!catalogCheck.ok) return result;
-  const headers = await buildAutonovaHeaders({
-    authUrl,
-    login: params.login,
-    password: params.password,
-    clientId: params.clientId
-  });
-  const andOrigin = "https://api.autonovad.ua";
-  await Promise.all(
-    uniqueKeys.map(async ({ raw, norm }) => {
-      const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(raw)}`;
-      try {
-        const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 3500);
-        const rows = collectUtrRows(payload);
-        let found;
-        for (const r of rows) {
-          found = extractAndNormalizeSupplierImage(
-            [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
-            andOrigin
-          );
-          if (found) break;
-        }
-        if (!found) {
-          found = findDeepImageUrl(payload, andOrigin);
-        }
-        if (found) {
-          result[norm] = found;
-          AUTONOVA_IMAGE_CACHE.set(norm, {
-            url: found,
-            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS
+  if (targetList.length === 0) return result;
+  if (articlesToFetch.length > 0) {
+    const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
+    const catalogCheck = validateExternalUrl(baseUrl);
+    if (!catalogCheck.ok) return result;
+    const headers = await buildAutonovaHeaders({
+      authUrl,
+      baseUrl,
+      login: params.login,
+      password: params.password,
+      clientId: params.clientId
+    });
+    const andOrigin = "https://api.autonovad.ua";
+    await Promise.all(
+      articlesToFetch.map(async ({ raw, norm }) => {
+        const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(raw)}`;
+        try {
+          const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 4e3);
+          const rows = collectUtrRows(payload);
+          const parsedRows = [];
+          for (const r of rows) {
+            const rowBrand = typeof r.ProducerName === "string" && r.ProducerName.trim() || typeof r.producerName === "string" && r.producerName.trim() || typeof r.brand === "string" && r.brand.trim() || (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : "") || "";
+            const found = extractAndNormalizeSupplierImage(
+              [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+              andOrigin
+            ) || findDeepImageUrl(r, andOrigin);
+            if (found) {
+              parsedRows.push({ brand: rowBrand, image: found });
+            }
+          }
+          if (parsedRows.length === 0) {
+            const deepFallback = findDeepImageUrl(payload, andOrigin);
+            if (deepFallback) {
+              parsedRows.push({ brand: "", image: deepFallback });
+            }
+          }
+          AUTONOVA_ARTICLE_ROWS_CACHE.set(norm, {
+            rows: parsedRows,
+            expiresAt: Date.now() + (parsedRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS)
           });
-        } else {
-          AUTONOVA_IMAGE_CACHE.set(norm, {
-            url: null,
+        } catch {
+          AUTONOVA_ARTICLE_ROWS_CACHE.set(norm, {
+            rows: [],
             expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS
           });
         }
-      } catch {
-        AUTONOVA_IMAGE_CACHE.set(norm, {
-          url: null,
-          expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS
-        });
-      }
-    })
-  );
+      })
+    );
+  }
+  for (const t of targetList) {
+    const cachedRows = AUTONOVA_ARTICLE_ROWS_CACHE.get(t.norm);
+    if (!cachedRows || cachedRows.rows.length === 0) continue;
+    const picked = pickBestAutonovaRowImage(cachedRows.rows, t.brand);
+    if (!picked) continue;
+    if (t.brand) {
+      result[`${t.norm}|${normalizeBrandToken(t.brand)}`] = picked;
+    }
+    if (!result[t.norm]) {
+      result[t.norm] = picked;
+    }
+  }
   return result;
 }
 async function queryAutonovaApi(params) {
@@ -1683,6 +1781,7 @@ async function queryAutonovaApi(params) {
   if (!catalogCheck.ok) return [];
   const headers = await buildAutonovaHeaders({
     authUrl,
+    baseUrl,
     login: params.login,
     password: params.password,
     clientId: params.clientId
@@ -1706,12 +1805,30 @@ async function queryAutonovaApi(params) {
     }
   }
   if (rawRows.length === 0) return [];
-  const limited = rawRows.slice(0, 8);
   const andOrigin = "https://api.autonovad.ua";
+  const normQuery = normalizeArticleCacheKey(articleToken);
+  if (normQuery) {
+    const cachedImageRows = [];
+    for (const r of rawRows) {
+      const rowBrand = typeof r.ProducerName === "string" && r.ProducerName.trim() || typeof r.producerName === "string" && r.producerName.trim() || typeof r.brand === "string" && r.brand.trim() || (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : "") || "";
+      const found = extractAndNormalizeSupplierImage(
+        [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+        andOrigin
+      ) || findDeepImageUrl(r, andOrigin);
+      if (found) {
+        cachedImageRows.push({ brand: rowBrand, image: found });
+      }
+    }
+    AUTONOVA_ARTICLE_ROWS_CACHE.set(normQuery, {
+      rows: cachedImageRows,
+      expiresAt: Date.now() + (cachedImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS)
+    });
+  }
+  const limited = rawRows.slice(0, 8);
   const results = await Promise.all(
     limited.map(async (row, idx) => {
       let clientDetail = null;
-      const partId = String(row.id ?? row.partId ?? row.wareId ?? row.code ?? "").trim();
+      const partId = String(row.Id ?? row.id ?? row.partId ?? row.wareId ?? row.code ?? "").trim();
       if (params.clientId && partId) {
         const priceUrl = `${baseUrl}/wares/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(partId)}?resultFilterCategory=3`;
         try {
@@ -3350,42 +3467,57 @@ async function searchCatalog(options) {
     }
   }
   const supplierMatches = Array.from(supplierByKey.values()).filter((r) => !usedIds.has(r.id)).sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
+  const poolImageByBrandKey = /* @__PURE__ */ new Map();
   const poolImageByToken = /* @__PURE__ */ new Map();
+  const normKey = (s) => s.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, "");
   for (const rec of supplierPool) {
     if (!rec.image) continue;
-    const skuTok = normalizeSearchToken(rec.sku);
-    const oemTok = normalizeSearchToken(rec.oem);
-    if (skuTok && !poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, rec.image);
-    if (oemTok && !poolImageByToken.has(oemTok)) poolImageByToken.set(oemTok, rec.image);
+    const skuTok = normKey(rec.sku);
+    const oemTok = normKey(rec.oem);
+    const brandTok = normKey(rec.brand);
+    if (skuTok) {
+      if (brandTok && !poolImageByBrandKey.has(`${skuTok}|${brandTok}`)) {
+        poolImageByBrandKey.set(`${skuTok}|${brandTok}`, rec.image);
+      }
+      if (!poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, rec.image);
+    }
+    if (oemTok) {
+      if (brandTok && !poolImageByBrandKey.has(`${oemTok}|${brandTok}`)) {
+        poolImageByBrandKey.set(`${oemTok}|${brandTok}`, rec.image);
+      }
+      if (!poolImageByToken.has(oemTok)) poolImageByToken.set(oemTok, rec.image);
+    }
   }
   const top10 = supplierMatches.slice(0, 10);
-  const missingArticlesForAutonova = [];
+  const missingTargetsForAutonova = [];
   for (const rec of top10) {
     if (!rec.image) {
-      const skuTok = normalizeSearchToken(rec.sku);
-      const oemTok = normalizeSearchToken(rec.oem);
-      const hit = skuTok && poolImageByToken.get(skuTok) || oemTok && poolImageByToken.get(oemTok);
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      const brandTok = normKey(rec.brand);
+      const hit = skuTok && brandTok && poolImageByBrandKey.get(`${skuTok}|${brandTok}`) || oemTok && brandTok && poolImageByBrandKey.get(`${oemTok}|${brandTok}`) || skuTok && poolImageByToken.get(skuTok) || oemTok && poolImageByToken.get(oemTok);
       if (hit) {
         rec.image = hit;
       } else if (rec.sku && rec.sku.length >= 3) {
-        missingArticlesForAutonova.push(rec.sku);
+        missingTargetsForAutonova.push({ article: rec.sku, brand: rec.brand });
       }
     }
   }
-  if (missingArticlesForAutonova.length > 0 && db.autonovaLogin && db.autonovaPassword) {
+  if (missingTargetsForAutonova.length > 0 && db.autonovaLogin && db.autonovaPassword) {
     const fetchedImages = await lookupAutonovaImagesByArticles({
       authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
       catalogUrl: db.autonovaCatalogUrl || AUTONOVA_BASE,
       login: db.autonovaLogin,
       password: db.autonovaPassword,
       clientId: db.autonovaClientId,
-      articles: missingArticlesForAutonova
+      targets: missingTargetsForAutonova
     }).catch(() => ({}));
     for (const rec of top10) {
       if (!rec.image) {
-        const skuTok = normalizeSearchToken(rec.sku);
-        const oemTok = normalizeSearchToken(rec.oem);
-        const hit = skuTok && fetchedImages[skuTok] || oemTok && fetchedImages[oemTok];
+        const skuTok = normKey(rec.sku);
+        const oemTok = normKey(rec.oem);
+        const brandTok = normKey(rec.brand);
+        const hit = skuTok && brandTok && fetchedImages[`${skuTok}|${brandTok}`] || oemTok && brandTok && fetchedImages[`${oemTok}|${brandTok}`] || skuTok && fetchedImages[skuTok] || oemTok && fetchedImages[oemTok];
         if (hit) {
           rec.image = hit;
         }

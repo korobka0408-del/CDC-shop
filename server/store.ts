@@ -1565,48 +1565,70 @@ export async function searchCatalog(options: {
     .sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
 
   // Build cross-supplier image map from ALL offers returned in supplierPool
+  const poolImageByBrandKey = new Map<string, string>();
   const poolImageByToken = new Map<string, string>();
+  const normKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
   for (const rec of supplierPool) {
     if (!rec.image) continue;
-    const skuTok = normalizeSearchToken(rec.sku);
-    const oemTok = normalizeSearchToken(rec.oem);
-    if (skuTok && !poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, rec.image);
-    if (oemTok && !poolImageByToken.has(oemTok)) poolImageByToken.set(oemTok, rec.image);
+    const skuTok = normKey(rec.sku);
+    const oemTok = normKey(rec.oem);
+    const brandTok = normKey(rec.brand);
+    if (skuTok) {
+      if (brandTok && !poolImageByBrandKey.has(`${skuTok}|${brandTok}`)) {
+        poolImageByBrandKey.set(`${skuTok}|${brandTok}`, rec.image);
+      }
+      if (!poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, rec.image);
+    }
+    if (oemTok) {
+      if (brandTok && !poolImageByBrandKey.has(`${oemTok}|${brandTok}`)) {
+        poolImageByBrandKey.set(`${oemTok}|${brandTok}`, rec.image);
+      }
+      if (!poolImageByToken.has(oemTok)) poolImageByToken.set(oemTok, rec.image);
+    }
   }
 
   // Apply pool images immediately (e.g. Autonova-D photo attached to cheapest UniqueTrade offer)
   const top10 = supplierMatches.slice(0, 10);
-  const missingArticlesForAutonova: string[] = [];
+  const missingTargetsForAutonova: Array<{ article: string; brand: string }> = [];
   for (const rec of top10) {
     if (!rec.image) {
-      const skuTok = normalizeSearchToken(rec.sku);
-      const oemTok = normalizeSearchToken(rec.oem);
-      const hit = (skuTok && poolImageByToken.get(skuTok)) || (oemTok && poolImageByToken.get(oemTok));
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      const brandTok = normKey(rec.brand);
+      const hit =
+        (skuTok && brandTok && poolImageByBrandKey.get(`${skuTok}|${brandTok}`)) ||
+        (oemTok && brandTok && poolImageByBrandKey.get(`${oemTok}|${brandTok}`)) ||
+        (skuTok && poolImageByToken.get(skuTok)) ||
+        (oemTok && poolImageByToken.get(oemTok));
       if (hit) {
         rec.image = hit;
       } else if (rec.sku && rec.sku.length >= 3) {
-        missingArticlesForAutonova.push(rec.sku);
+        missingTargetsForAutonova.push({ article: rec.sku, brand: rec.brand });
       }
     }
   }
 
-  // For remaining top-10 unique items without a photo, fetch imageUrl from Autonova-D /wares/article/{article}
-  if (missingArticlesForAutonova.length > 0 && db.autonovaLogin && db.autonovaPassword) {
+  // For remaining top-10 unique items without a photo, fetch ImageId/imageUrl from Autonova-D /wares/article/{article}
+  if (missingTargetsForAutonova.length > 0 && db.autonovaLogin && db.autonovaPassword) {
     const fetchedImages = await lookupAutonovaImagesByArticles({
       authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
       catalogUrl: db.autonovaCatalogUrl || AUTONOVA_BASE,
       login: db.autonovaLogin,
       password: db.autonovaPassword,
       clientId: db.autonovaClientId,
-      articles: missingArticlesForAutonova,
+      targets: missingTargetsForAutonova,
     }).catch(() => ({} as Record<string, string>));
 
     for (const rec of top10) {
       if (!rec.image) {
-        const skuTok = normalizeSearchToken(rec.sku);
-        const oemTok = normalizeSearchToken(rec.oem);
+        const skuTok = normKey(rec.sku);
+        const oemTok = normKey(rec.oem);
+        const brandTok = normKey(rec.brand);
         const hit =
-          (skuTok && fetchedImages[skuTok]) || (oemTok && fetchedImages[oemTok]);
+          (skuTok && brandTok && fetchedImages[`${skuTok}|${brandTok}`]) ||
+          (oemTok && brandTok && fetchedImages[`${oemTok}|${brandTok}`]) ||
+          (skuTok && fetchedImages[skuTok]) ||
+          (oemTok && fetchedImages[oemTok]);
         if (hit) {
           rec.image = hit;
         }
