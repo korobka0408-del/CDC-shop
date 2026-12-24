@@ -277,6 +277,9 @@ export function VinCatalogWorkspace({
             image={photoSrc}
             categoryId={product.categoryId}
             alt={`${product.brand} ${product.title}`}
+            brand={product.brand}
+            sku={product.sku}
+            variant="thumb"
           />
         </button>
 

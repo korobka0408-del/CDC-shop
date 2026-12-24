@@ -249,7 +249,7 @@ function extractAndNormalizeSupplierImage(
     const direct = extractImageCandidateFromObject(src);
     if (direct) {
       const normalized = normalizeSupplierImageUrl(direct, baseOrigin);
-      if (normalized) return normalized;
+      if (normalized && !isPlaceholderImageUrl(normalized)) return normalized;
     }
     for (const nestedKey of IMAGE_NESTED_OBJECT_KEYS) {
       const nested = asRecord(src[nestedKey]);
@@ -257,11 +257,175 @@ function extractAndNormalizeSupplierImage(
       const fromNested = extractImageCandidateFromObject(nested);
       if (fromNested) {
         const normalized = normalizeSupplierImageUrl(fromNested, baseOrigin);
-        if (normalized) return normalized;
+        if (normalized && !isPlaceholderImageUrl(normalized)) return normalized;
       }
     }
   }
   return undefined;
+}
+
+const IMAGE_FILE_EXT_RE = /\.(jpe?g|png|webp)(\?.*)?$/i;
+const PLACEHOLDER_IMAGE_RE = /(no[_-]?photo|no[_-]?image|placeholder|nopic|dummy[-_]?img)/i;
+
+function isPlaceholderImageUrl(url: string): boolean {
+  return PLACEHOLDER_IMAGE_RE.test(url);
+}
+
+/**
+ * Deeply inspects a supplier API detail payload for any image field or images[] element
+ * matching .jpg/.jpeg/.png/.webp (or known photo fields), normalizing relative paths.
+ */
+function findDeepImageUrl(payload: unknown, baseOrigin: string): string | undefined {
+  const visited = new Set<unknown>();
+
+  const walk = (node: unknown, depth: number, keyHint: string): string | undefined => {
+    if (node == null || depth > 5) return undefined;
+
+    if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (!trimmed) return undefined;
+      const keyLooksImage = /img|image|photo|pic|thumb|media/i.test(keyHint);
+      if (IMAGE_FILE_EXT_RE.test(trimmed) || (keyLooksImage && (trimmed.startsWith('http') || trimmed.startsWith('/')))) {
+        const normalized = normalizeSupplierImageUrl(trimmed, baseOrigin);
+        if (normalized && !isPlaceholderImageUrl(normalized)) {
+          return normalized;
+        }
+      }
+      return undefined;
+    }
+
+    if (typeof node !== 'object') return undefined;
+    if (visited.has(node)) return undefined;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (const el of node) {
+        const found = walk(el, depth + 1, keyHint);
+        if (found) return found;
+      }
+      return undefined;
+    }
+
+    const obj = node as Record<string, unknown>;
+    // Priority 1: known image/array keys on this object
+    const priority = extractAndNormalizeSupplierImage([obj], baseOrigin);
+    if (priority) return priority;
+
+    // Priority 2: recurse prioritizing image-related keys first
+    const keys = Object.keys(obj);
+    const prioritizedKeys = [
+      ...keys.filter((k) => /img|image|photo|pic|thumb|media/i.test(k)),
+      ...keys.filter((k) => !/img|image|photo|pic|thumb|media/i.test(k)),
+    ];
+    for (const k of prioritizedKeys) {
+      const found = walk(obj[k], depth + 1, k);
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  return walk(payload, 0, '');
+}
+
+const UTR_DETAIL_IMAGE_CACHE = new Map<string, { url: string | null; expiresAt: number }>();
+const DETAIL_IMAGE_HIT_TTL_MS = 60 * 60 * 1000; // 1 hour
+const DETAIL_IMAGE_MISS_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+const AUTONOVA_TOKEN_CACHE = new Map<string, { token: string; expiresAt: number }>();
+const AUTONOVA_TOKEN_TTL_MS = 4 * 60 * 1000; // 4 minutes
+
+const AUTONOVA_IMAGE_CACHE = new Map<string, { url: string | null; expiresAt: number }>();
+
+function normalizeArticleCacheKey(article: string): string {
+  return article.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
+}
+
+async function fetchUtrDetailImage(
+  itemId: string,
+  headers: Record<string, string>
+): Promise<string | undefined> {
+  const cleanId = itemId.trim();
+  if (!cleanId) return undefined;
+
+  const cached = UTR_DETAIL_IMAGE_CACHE.get(cleanId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.url || undefined;
+  }
+
+  const encId = encodeURIComponent(cleanId);
+  const endpoints = [
+    `${UTR_ORIGIN}/api/wares/${encId}`,
+    `${UTR_ORIGIN}/api/detail/${encId}`,
+  ];
+
+  for (const url of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      if (!res.ok) continue;
+      const json = (await res.json()) as unknown;
+      const found = findDeepImageUrl(json, UTR_ORIGIN);
+      if (found) {
+        UTR_DETAIL_IMAGE_CACHE.set(cleanId, {
+          url: found,
+          expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS,
+        });
+        return found;
+      }
+    } catch {
+      // Ignore individual detail timeouts/errors
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  UTR_DETAIL_IMAGE_CACHE.set(cleanId, {
+    url: null,
+    expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS,
+  });
+  return undefined;
+}
+
+async function enrichUtrItemsWithDetailImages(
+  mappedPairs: Array<{ item: InventoryRecord; rawId: string }>,
+  headers: Record<string, string>
+): Promise<void> {
+  const seenKeys = new Set<string>();
+  const targets: Array<{ item: InventoryRecord; rawId: string }> = [];
+
+  for (const pair of mappedPairs) {
+    const key = `${normalizeArticleCacheKey(pair.item.sku)}|${pair.item.brand.toUpperCase()}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    if (!pair.item.image && pair.rawId) {
+      targets.push(pair);
+    }
+    if (targets.length >= 10) break;
+  }
+
+  if (targets.length === 0) return;
+
+  const foundByKey = new Map<string, string>();
+  await Promise.all(
+    targets.map(async (target) => {
+      const found = await fetchUtrDetailImage(target.rawId, headers);
+      if (found) {
+        target.item.image = found;
+        foundByKey.set(normalizeArticleCacheKey(target.item.sku), found);
+      }
+    })
+  );
+
+  // Propagate found images to any duplicate rows sharing the same SKU
+  if (foundByKey.size > 0) {
+    for (const pair of mappedPairs) {
+      if (!pair.item.image) {
+        const hit = foundByKey.get(normalizeArticleCacheKey(pair.item.sku));
+        if (hit) pair.item.image = hit;
+      }
+    }
+  }
 }
 
 function normalizeRows(payload: unknown): Array<Record<string, unknown>> {
@@ -1256,15 +1420,22 @@ async function executeUtrArticleSearch(
       const payload = (await res.json()) as unknown;
       const rows = collectUtrRows(payload);
       lastTotalRows = rows.length;
-      const mapped = rows
-        .map((row, idx) => mapUtrRow(row, idx))
-        .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
-      if (mapped.length > 0) {
+      const mappedPairs: Array<{ item: InventoryRecord; rawId: string }> = [];
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        const item = mapUtrRow(row, idx);
+        if (item && item.stock > 0) {
+          const rawId = String(row.id ?? row.wareId ?? row.detailId ?? '').trim();
+          mappedPairs.push({ item, rawId });
+        }
+      }
+      if (mappedPairs.length > 0) {
+        await enrichUtrItemsWithDetailImages(mappedPairs, headers);
         return {
           ok: true,
           endpointUsed: postSearchUrl,
           totalRows: rows.length,
-          items: mapped,
+          items: mappedPairs.map((p) => p.item),
         };
       }
       lastError = '';
@@ -1294,15 +1465,22 @@ async function executeUtrArticleSearch(
       const payload = (await res.json()) as unknown;
       const rows = collectUtrRows(payload);
       lastTotalRows = Math.max(lastTotalRows, rows.length);
-      const mapped = rows
-        .map((row, idx) => mapUtrRow(row, idx))
-        .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
-      if (mapped.length > 0) {
+      const mappedPairs: Array<{ item: InventoryRecord; rawId: string }> = [];
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        const item = mapUtrRow(row, idx);
+        if (item && item.stock > 0) {
+          const rawId = String(row.id ?? row.wareId ?? row.detailId ?? '').trim();
+          mappedPairs.push({ item, rawId });
+        }
+      }
+      if (mappedPairs.length > 0) {
+        await enrichUtrItemsWithDetailImages(mappedPairs, headers);
         return {
           ok: true,
           endpointUsed: url,
           totalRows: rows.length,
-          items: mapped,
+          items: mappedPairs.map((p) => p.item),
         };
       }
       lastError = '';
@@ -1546,22 +1724,12 @@ function mapAutonovaRow(
   };
 }
 
-export async function queryAutonovaApi(params: {
+async function buildAutonovaHeaders(params: {
   authUrl: string;
-  catalogUrl: string;
   login: string;
   password: string;
   clientId: string;
-  query: string;
-}): Promise<InventoryRecord[]> {
-  if (!params.login || !params.password) return [];
-  const rawQuery = params.query.trim();
-  if (rawQuery.length < 3) return [];
-
-  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
-  const catalogCheck = validateExternalUrl(baseUrl);
-  if (!catalogCheck.ok) return [];
-
+}): Promise<Record<string, string>> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   const basic = Buffer.from(`${params.login}:${params.password}`, 'utf8').toString('base64');
   headers.Authorization = `Basic ${basic}`;
@@ -1569,11 +1737,17 @@ export async function queryAutonovaApi(params: {
     headers['X-Client-Id'] = params.clientId;
   }
 
-  // Acquire Keycloak Bearer token via application/x-www-form-urlencoded
-  const authCheck = validateExternalUrl(authUrl);
+  const cacheKey = `${params.authUrl}|${params.login.trim().toLowerCase()}`;
+  const cached = AUTONOVA_TOKEN_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    headers.Authorization = `Bearer ${cached.token}`;
+    return headers;
+  }
+
+  const authCheck = validateExternalUrl(params.authUrl);
   if (authCheck.ok) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
       const formBody = new URLSearchParams({
         grant_type: 'password',
@@ -1601,6 +1775,10 @@ export async function queryAutonovaApi(params: {
           (typeof dataObj?.token === 'string' && dataObj.token.trim()) ||
           '';
         if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS,
+          });
           headers.Authorization = `Bearer ${token}`;
         }
       }
@@ -1610,6 +1788,119 @@ export async function queryAutonovaApi(params: {
       clearTimeout(timer);
     }
   }
+  return headers;
+}
+
+/**
+ * Fetches imageUrl values from Autonova-D `/wares/article/{article}` for up to 10 articles.
+ * Used to enrich cards even when the cheapest offer came from UniqueTrade or CSV.
+ */
+export async function lookupAutonovaImagesByArticles(params: {
+  authUrl: string;
+  catalogUrl: string;
+  login: string;
+  password: string;
+  clientId: string;
+  articles: string[];
+}): Promise<Record<string, string>> {
+  const result: Record<string, string> = {};
+  if (!params.login || !params.password || params.articles.length === 0) return result;
+
+  const uniqueKeys: Array<{ raw: string; norm: string }> = [];
+  const seen = new Set<string>();
+  for (const raw of params.articles) {
+    const clean = raw.trim().replace(/\s+/g, '');
+    const norm = normalizeArticleCacheKey(clean);
+    if (clean.length < 3 || !norm || seen.has(norm)) continue;
+    seen.add(norm);
+
+    const cached = AUTONOVA_IMAGE_CACHE.get(norm);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (cached.url) result[norm] = cached.url;
+      continue;
+    }
+
+    uniqueKeys.push({ raw: clean, norm });
+    if (uniqueKeys.length >= 10) break;
+  }
+
+  if (uniqueKeys.length === 0) return result;
+
+  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
+  const catalogCheck = validateExternalUrl(baseUrl);
+  if (!catalogCheck.ok) return result;
+
+  const headers = await buildAutonovaHeaders({
+    authUrl,
+    login: params.login,
+    password: params.password,
+    clientId: params.clientId,
+  });
+
+  const andOrigin = 'https://' + 'api.autonovad.ua';
+  await Promise.all(
+    uniqueKeys.map(async ({ raw, norm }) => {
+      const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(raw)}`;
+      try {
+        const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 3500);
+        const rows = collectUtrRows(payload);
+        let found: string | undefined;
+        for (const r of rows) {
+          found = extractAndNormalizeSupplierImage(
+            [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+            andOrigin
+          );
+          if (found) break;
+        }
+        if (!found) {
+          found = findDeepImageUrl(payload, andOrigin);
+        }
+        if (found) {
+          result[norm] = found;
+          AUTONOVA_IMAGE_CACHE.set(norm, {
+            url: found,
+            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS,
+          });
+        } else {
+          AUTONOVA_IMAGE_CACHE.set(norm, {
+            url: null,
+            expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS,
+          });
+        }
+      } catch {
+        AUTONOVA_IMAGE_CACHE.set(norm, {
+          url: null,
+          expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS,
+        });
+      }
+    })
+  );
+
+  return result;
+}
+
+export async function queryAutonovaApi(params: {
+  authUrl: string;
+  catalogUrl: string;
+  login: string;
+  password: string;
+  clientId: string;
+  query: string;
+}): Promise<InventoryRecord[]> {
+  if (!params.login || !params.password) return [];
+  const rawQuery = params.query.trim();
+  if (rawQuery.length < 3) return [];
+
+  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
+  const catalogCheck = validateExternalUrl(baseUrl);
+  if (!catalogCheck.ok) return [];
+
+  const headers = await buildAutonovaHeaders({
+    authUrl,
+    login: params.login,
+    password: params.password,
+    clientId: params.clientId,
+  });
 
   const articleToken = rawQuery.replace(/\s+/g, '');
   const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
@@ -1636,6 +1927,7 @@ export async function queryAutonovaApi(params: {
 
   // Fetch client-specific prices when clientId is configured (cap parallel requests at 8)
   const limited = rawRows.slice(0, 8);
+  const andOrigin = 'https://' + 'api.autonovad.ua';
   const results = await Promise.all(
     limited.map(async (row, idx) => {
       let clientDetail: Record<string, unknown> | null = null;
@@ -1652,7 +1944,21 @@ export async function queryAutonovaApi(params: {
           // Keep row's own pricing if per-part lookup fails
         }
       }
-      return mapAutonovaRow(row, idx, clientDetail);
+      const mapped = mapAutonovaRow(row, idx, clientDetail);
+      if (mapped && !mapped.image) {
+        const deepImg = findDeepImageUrl(row, andOrigin) || (clientDetail ? findDeepImageUrl(clientDetail, andOrigin) : undefined);
+        if (deepImg) mapped.image = deepImg;
+      }
+      if (mapped?.image) {
+        const norm = normalizeArticleCacheKey(mapped.sku);
+        if (norm) {
+          AUTONOVA_IMAGE_CACHE.set(norm, {
+            url: mapped.image,
+            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS,
+          });
+        }
+      }
+      return mapped;
     })
   );
 

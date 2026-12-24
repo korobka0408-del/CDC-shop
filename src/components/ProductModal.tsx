@@ -45,11 +45,14 @@ export function ProductModal({ product, productPhotos, onClose, onAddToCart }: P
         </div>
 
         <div className="overflow-y-auto grid grid-cols-1 md:grid-cols-12">
-          <div className="md:col-span-5 bg-white border-b md:border-b-0 md:border-r border-[#F1F5F9] aspect-[4/3] md:aspect-auto md:min-h-[320px]">
+          <div className="md:col-span-5 bg-white border-b md:border-b-0 md:border-r border-[#F1F5F9]">
             <ProductVisual
               image={photoSrc}
               categoryId={product.categoryId}
               alt={`${product.brand} ${product.title}`}
+              brand={product.brand}
+              sku={product.sku}
+              variant="modal"
             />
           </div>
 

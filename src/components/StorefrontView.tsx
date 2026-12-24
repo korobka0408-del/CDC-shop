@@ -847,12 +847,15 @@ export function StorefrontView({
                 <button
                   type="button"
                   onClick={() => onOpenProduct(product)}
-                  className="aspect-[4/3] bg-white border-b border-[#F1F5F9] overflow-hidden text-left cursor-pointer"
+                  className="w-full bg-white overflow-hidden text-left cursor-pointer"
                 >
                   <ProductVisual
                     image={photoSrc}
                     categoryId={product.categoryId}
                     alt={`${product.brand} ${product.title}`}
+                    brand={product.brand}
+                    sku={product.sku}
+                    variant="card"
                   />
                 </button>
 

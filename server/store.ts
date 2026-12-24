@@ -33,6 +33,7 @@ import {
   fetchStoreSheetData,
   formatDeliveryLabel,
   type InventoryRecord,
+  lookupAutonovaImagesByArticles,
   pushToStoreSheet,
   queryAutonovaApi,
   queryUniqueTradeApi,
@@ -1562,6 +1563,56 @@ export async function searchCatalog(options: {
   const supplierMatches = Array.from(supplierByKey.values())
     .filter((r) => !usedIds.has(r.id))
     .sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
+
+  // Build cross-supplier image map from ALL offers returned in supplierPool
+  const poolImageByToken = new Map<string, string>();
+  for (const rec of supplierPool) {
+    if (!rec.image) continue;
+    const skuTok = normalizeSearchToken(rec.sku);
+    const oemTok = normalizeSearchToken(rec.oem);
+    if (skuTok && !poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, rec.image);
+    if (oemTok && !poolImageByToken.has(oemTok)) poolImageByToken.set(oemTok, rec.image);
+  }
+
+  // Apply pool images immediately (e.g. Autonova-D photo attached to cheapest UniqueTrade offer)
+  const top10 = supplierMatches.slice(0, 10);
+  const missingArticlesForAutonova: string[] = [];
+  for (const rec of top10) {
+    if (!rec.image) {
+      const skuTok = normalizeSearchToken(rec.sku);
+      const oemTok = normalizeSearchToken(rec.oem);
+      const hit = (skuTok && poolImageByToken.get(skuTok)) || (oemTok && poolImageByToken.get(oemTok));
+      if (hit) {
+        rec.image = hit;
+      } else if (rec.sku && rec.sku.length >= 3) {
+        missingArticlesForAutonova.push(rec.sku);
+      }
+    }
+  }
+
+  // For remaining top-10 unique items without a photo, fetch imageUrl from Autonova-D /wares/article/{article}
+  if (missingArticlesForAutonova.length > 0 && db.autonovaLogin && db.autonovaPassword) {
+    const fetchedImages = await lookupAutonovaImagesByArticles({
+      authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
+      catalogUrl: db.autonovaCatalogUrl || AUTONOVA_BASE,
+      login: db.autonovaLogin,
+      password: db.autonovaPassword,
+      clientId: db.autonovaClientId,
+      articles: missingArticlesForAutonova,
+    }).catch(() => ({} as Record<string, string>));
+
+    for (const rec of top10) {
+      if (!rec.image) {
+        const skuTok = normalizeSearchToken(rec.sku);
+        const oemTok = normalizeSearchToken(rec.oem);
+        const hit =
+          (skuTok && fetchedImages[skuTok]) || (oemTok && fetchedImages[oemTok]);
+        if (hit) {
+          rec.image = hit;
+        }
+      }
+    }
+  }
 
   return {
     items: [

@@ -489,7 +489,7 @@ function extractAndNormalizeSupplierImage(sources, baseOrigin) {
     const direct = extractImageCandidateFromObject(src);
     if (direct) {
       const normalized = normalizeSupplierImageUrl(direct, baseOrigin);
-      if (normalized) return normalized;
+      if (normalized && !isPlaceholderImageUrl(normalized)) return normalized;
     }
     for (const nestedKey of IMAGE_NESTED_OBJECT_KEYS) {
       const nested = asRecord(src[nestedKey]);
@@ -497,11 +497,137 @@ function extractAndNormalizeSupplierImage(sources, baseOrigin) {
       const fromNested = extractImageCandidateFromObject(nested);
       if (fromNested) {
         const normalized = normalizeSupplierImageUrl(fromNested, baseOrigin);
-        if (normalized) return normalized;
+        if (normalized && !isPlaceholderImageUrl(normalized)) return normalized;
       }
     }
   }
   return void 0;
+}
+var IMAGE_FILE_EXT_RE = /\.(jpe?g|png|webp)(\?.*)?$/i;
+var PLACEHOLDER_IMAGE_RE = /(no[_-]?photo|no[_-]?image|placeholder|nopic|dummy[-_]?img)/i;
+function isPlaceholderImageUrl(url) {
+  return PLACEHOLDER_IMAGE_RE.test(url);
+}
+function findDeepImageUrl(payload, baseOrigin) {
+  const visited = /* @__PURE__ */ new Set();
+  const walk = (node, depth, keyHint) => {
+    if (node == null || depth > 5) return void 0;
+    if (typeof node === "string") {
+      const trimmed = node.trim();
+      if (!trimmed) return void 0;
+      const keyLooksImage = /img|image|photo|pic|thumb|media/i.test(keyHint);
+      if (IMAGE_FILE_EXT_RE.test(trimmed) || keyLooksImage && (trimmed.startsWith("http") || trimmed.startsWith("/"))) {
+        const normalized = normalizeSupplierImageUrl(trimmed, baseOrigin);
+        if (normalized && !isPlaceholderImageUrl(normalized)) {
+          return normalized;
+        }
+      }
+      return void 0;
+    }
+    if (typeof node !== "object") return void 0;
+    if (visited.has(node)) return void 0;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const el of node) {
+        const found = walk(el, depth + 1, keyHint);
+        if (found) return found;
+      }
+      return void 0;
+    }
+    const obj = node;
+    const priority = extractAndNormalizeSupplierImage([obj], baseOrigin);
+    if (priority) return priority;
+    const keys = Object.keys(obj);
+    const prioritizedKeys = [
+      ...keys.filter((k) => /img|image|photo|pic|thumb|media/i.test(k)),
+      ...keys.filter((k) => !/img|image|photo|pic|thumb|media/i.test(k))
+    ];
+    for (const k of prioritizedKeys) {
+      const found = walk(obj[k], depth + 1, k);
+      if (found) return found;
+    }
+    return void 0;
+  };
+  return walk(payload, 0, "");
+}
+var UTR_DETAIL_IMAGE_CACHE = /* @__PURE__ */ new Map();
+var DETAIL_IMAGE_HIT_TTL_MS = 60 * 60 * 1e3;
+var DETAIL_IMAGE_MISS_TTL_MS = 10 * 60 * 1e3;
+var AUTONOVA_TOKEN_CACHE = /* @__PURE__ */ new Map();
+var AUTONOVA_TOKEN_TTL_MS = 4 * 60 * 1e3;
+var AUTONOVA_IMAGE_CACHE = /* @__PURE__ */ new Map();
+function normalizeArticleCacheKey(article) {
+  return article.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, "");
+}
+async function fetchUtrDetailImage(itemId, headers) {
+  const cleanId = itemId.trim();
+  if (!cleanId) return void 0;
+  const cached = UTR_DETAIL_IMAGE_CACHE.get(cleanId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.url || void 0;
+  }
+  const encId = encodeURIComponent(cleanId);
+  const endpoints = [
+    `${UTR_ORIGIN}/api/wares/${encId}`,
+    `${UTR_ORIGIN}/api/detail/${encId}`
+  ];
+  for (const url of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3e3);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const found = findDeepImageUrl(json, UTR_ORIGIN);
+      if (found) {
+        UTR_DETAIL_IMAGE_CACHE.set(cleanId, {
+          url: found,
+          expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS
+        });
+        return found;
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  UTR_DETAIL_IMAGE_CACHE.set(cleanId, {
+    url: null,
+    expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS
+  });
+  return void 0;
+}
+async function enrichUtrItemsWithDetailImages(mappedPairs, headers) {
+  const seenKeys = /* @__PURE__ */ new Set();
+  const targets = [];
+  for (const pair of mappedPairs) {
+    const key = `${normalizeArticleCacheKey(pair.item.sku)}|${pair.item.brand.toUpperCase()}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    if (!pair.item.image && pair.rawId) {
+      targets.push(pair);
+    }
+    if (targets.length >= 10) break;
+  }
+  if (targets.length === 0) return;
+  const foundByKey = /* @__PURE__ */ new Map();
+  await Promise.all(
+    targets.map(async (target) => {
+      const found = await fetchUtrDetailImage(target.rawId, headers);
+      if (found) {
+        target.item.image = found;
+        foundByKey.set(normalizeArticleCacheKey(target.item.sku), found);
+      }
+    })
+  );
+  if (foundByKey.size > 0) {
+    for (const pair of mappedPairs) {
+      if (!pair.item.image) {
+        const hit = foundByKey.get(normalizeArticleCacheKey(pair.item.sku));
+        if (hit) pair.item.image = hit;
+      }
+    }
+  }
 }
 function normalizeRows(payload) {
   if (Array.isArray(payload)) {
@@ -1197,13 +1323,22 @@ async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, art
       const payload = await res.json();
       const rows = collectUtrRows(payload);
       lastTotalRows = rows.length;
-      const mapped = rows.map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
-      if (mapped.length > 0) {
+      const mappedPairs = [];
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        const item = mapUtrRow(row, idx);
+        if (item && item.stock > 0) {
+          const rawId = String(row.id ?? row.wareId ?? row.detailId ?? "").trim();
+          mappedPairs.push({ item, rawId });
+        }
+      }
+      if (mappedPairs.length > 0) {
+        await enrichUtrItemsWithDetailImages(mappedPairs, headers);
         return {
           ok: true,
           endpointUsed: postSearchUrl,
           totalRows: rows.length,
-          items: mapped
+          items: mappedPairs.map((p) => p.item)
         };
       }
       lastError = "";
@@ -1228,13 +1363,22 @@ async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, art
       const payload = await res.json();
       const rows = collectUtrRows(payload);
       lastTotalRows = Math.max(lastTotalRows, rows.length);
-      const mapped = rows.map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
-      if (mapped.length > 0) {
+      const mappedPairs = [];
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        const item = mapUtrRow(row, idx);
+        if (item && item.stock > 0) {
+          const rawId = String(row.id ?? row.wareId ?? row.detailId ?? "").trim();
+          mappedPairs.push({ item, rawId });
+        }
+      }
+      if (mappedPairs.length > 0) {
+        await enrichUtrItemsWithDetailImages(mappedPairs, headers);
         return {
           ok: true,
           endpointUsed: url,
           totalRows: rows.length,
-          items: mapped
+          items: mappedPairs.map((p) => p.item)
         };
       }
       lastError = "";
@@ -1410,23 +1554,23 @@ function mapAutonovaRow(row, idx, clientDetail) {
     image
   };
 }
-async function queryAutonovaApi(params) {
-  if (!params.login || !params.password) return [];
-  const rawQuery = params.query.trim();
-  if (rawQuery.length < 3) return [];
-  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
-  const catalogCheck = validateExternalUrl(baseUrl);
-  if (!catalogCheck.ok) return [];
+async function buildAutonovaHeaders(params) {
   const headers = { Accept: "application/json" };
   const basic = Buffer.from(`${params.login}:${params.password}`, "utf8").toString("base64");
   headers.Authorization = `Basic ${basic}`;
   if (params.clientId) {
     headers["X-Client-Id"] = params.clientId;
   }
-  const authCheck = validateExternalUrl(authUrl);
+  const cacheKey = `${params.authUrl}|${params.login.trim().toLowerCase()}`;
+  const cached = AUTONOVA_TOKEN_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    headers.Authorization = `Bearer ${cached.token}`;
+    return headers;
+  }
+  const authCheck = validateExternalUrl(params.authUrl);
   if (authCheck.ok) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6e3);
+    const timer = setTimeout(() => controller.abort(), 5e3);
     try {
       const formBody = new URLSearchParams({
         grant_type: "password",
@@ -1448,6 +1592,10 @@ async function queryAutonovaApi(params) {
         const dataObj = asRecord(authJson.data);
         const token = typeof authJson.access_token === "string" && authJson.access_token.trim() || typeof authJson.token === "string" && authJson.token.trim() || typeof authJson.accessToken === "string" && authJson.accessToken.trim() || typeof dataObj?.access_token === "string" && dataObj.access_token.trim() || typeof dataObj?.token === "string" && dataObj.token.trim() || "";
         if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS
+          });
           headers.Authorization = `Bearer ${token}`;
         }
       }
@@ -1456,6 +1604,89 @@ async function queryAutonovaApi(params) {
       clearTimeout(timer);
     }
   }
+  return headers;
+}
+async function lookupAutonovaImagesByArticles(params) {
+  const result = {};
+  if (!params.login || !params.password || params.articles.length === 0) return result;
+  const uniqueKeys = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const raw of params.articles) {
+    const clean = raw.trim().replace(/\s+/g, "");
+    const norm = normalizeArticleCacheKey(clean);
+    if (clean.length < 3 || !norm || seen.has(norm)) continue;
+    seen.add(norm);
+    const cached = AUTONOVA_IMAGE_CACHE.get(norm);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (cached.url) result[norm] = cached.url;
+      continue;
+    }
+    uniqueKeys.push({ raw: clean, norm });
+    if (uniqueKeys.length >= 10) break;
+  }
+  if (uniqueKeys.length === 0) return result;
+  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
+  const catalogCheck = validateExternalUrl(baseUrl);
+  if (!catalogCheck.ok) return result;
+  const headers = await buildAutonovaHeaders({
+    authUrl,
+    login: params.login,
+    password: params.password,
+    clientId: params.clientId
+  });
+  const andOrigin = "https://api.autonovad.ua";
+  await Promise.all(
+    uniqueKeys.map(async ({ raw, norm }) => {
+      const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(raw)}`;
+      try {
+        const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 3500);
+        const rows = collectUtrRows(payload);
+        let found;
+        for (const r of rows) {
+          found = extractAndNormalizeSupplierImage(
+            [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+            andOrigin
+          );
+          if (found) break;
+        }
+        if (!found) {
+          found = findDeepImageUrl(payload, andOrigin);
+        }
+        if (found) {
+          result[norm] = found;
+          AUTONOVA_IMAGE_CACHE.set(norm, {
+            url: found,
+            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS
+          });
+        } else {
+          AUTONOVA_IMAGE_CACHE.set(norm, {
+            url: null,
+            expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS
+          });
+        }
+      } catch {
+        AUTONOVA_IMAGE_CACHE.set(norm, {
+          url: null,
+          expiresAt: Date.now() + DETAIL_IMAGE_MISS_TTL_MS
+        });
+      }
+    })
+  );
+  return result;
+}
+async function queryAutonovaApi(params) {
+  if (!params.login || !params.password) return [];
+  const rawQuery = params.query.trim();
+  if (rawQuery.length < 3) return [];
+  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
+  const catalogCheck = validateExternalUrl(baseUrl);
+  if (!catalogCheck.ok) return [];
+  const headers = await buildAutonovaHeaders({
+    authUrl,
+    login: params.login,
+    password: params.password,
+    clientId: params.clientId
+  });
   const articleToken = rawQuery.replace(/\s+/g, "");
   const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
   let rawRows = [];
@@ -1476,6 +1707,7 @@ async function queryAutonovaApi(params) {
   }
   if (rawRows.length === 0) return [];
   const limited = rawRows.slice(0, 8);
+  const andOrigin = "https://api.autonovad.ua";
   const results = await Promise.all(
     limited.map(async (row, idx) => {
       let clientDetail = null;
@@ -1491,7 +1723,21 @@ async function queryAutonovaApi(params) {
         } catch {
         }
       }
-      return mapAutonovaRow(row, idx, clientDetail);
+      const mapped = mapAutonovaRow(row, idx, clientDetail);
+      if (mapped && !mapped.image) {
+        const deepImg = findDeepImageUrl(row, andOrigin) || (clientDetail ? findDeepImageUrl(clientDetail, andOrigin) : void 0);
+        if (deepImg) mapped.image = deepImg;
+      }
+      if (mapped?.image) {
+        const norm = normalizeArticleCacheKey(mapped.sku);
+        if (norm) {
+          AUTONOVA_IMAGE_CACHE.set(norm, {
+            url: mapped.image,
+            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS
+          });
+        }
+      }
+      return mapped;
     })
   );
   return results.filter((r) => r !== null && r.stock > 0);
@@ -3104,6 +3350,48 @@ async function searchCatalog(options) {
     }
   }
   const supplierMatches = Array.from(supplierByKey.values()).filter((r) => !usedIds.has(r.id)).sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
+  const poolImageByToken = /* @__PURE__ */ new Map();
+  for (const rec of supplierPool) {
+    if (!rec.image) continue;
+    const skuTok = normalizeSearchToken(rec.sku);
+    const oemTok = normalizeSearchToken(rec.oem);
+    if (skuTok && !poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, rec.image);
+    if (oemTok && !poolImageByToken.has(oemTok)) poolImageByToken.set(oemTok, rec.image);
+  }
+  const top10 = supplierMatches.slice(0, 10);
+  const missingArticlesForAutonova = [];
+  for (const rec of top10) {
+    if (!rec.image) {
+      const skuTok = normalizeSearchToken(rec.sku);
+      const oemTok = normalizeSearchToken(rec.oem);
+      const hit = skuTok && poolImageByToken.get(skuTok) || oemTok && poolImageByToken.get(oemTok);
+      if (hit) {
+        rec.image = hit;
+      } else if (rec.sku && rec.sku.length >= 3) {
+        missingArticlesForAutonova.push(rec.sku);
+      }
+    }
+  }
+  if (missingArticlesForAutonova.length > 0 && db.autonovaLogin && db.autonovaPassword) {
+    const fetchedImages = await lookupAutonovaImagesByArticles({
+      authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
+      catalogUrl: db.autonovaCatalogUrl || AUTONOVA_BASE,
+      login: db.autonovaLogin,
+      password: db.autonovaPassword,
+      clientId: db.autonovaClientId,
+      articles: missingArticlesForAutonova
+    }).catch(() => ({}));
+    for (const rec of top10) {
+      if (!rec.image) {
+        const skuTok = normalizeSearchToken(rec.sku);
+        const oemTok = normalizeSearchToken(rec.oem);
+        const hit = skuTok && fetchedImages[skuTok] || oemTok && fetchedImages[oemTok];
+        if (hit) {
+          rec.image = hit;
+        }
+      }
+    }
+  }
   return {
     items: [
       ...warehouseMatches.map((r) => toPublicProduct(r, db.markupPercent)),
