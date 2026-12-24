@@ -48,6 +48,33 @@ const DEFAULT_CONFIG: StorefrontConfig = {
 
 const CART_STORAGE_KEY = 'cdc_cart_v1';
 const ACTIVE_VIN_STORAGE_KEY = 'cdc_active_vin_v1';
+const STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
+
+function loadInitialStorefront(): StorefrontConfig {
+  try {
+    const raw = localStorage.getItem(STOREFRONT_STORAGE_KEY);
+    if (!raw) return DEFAULT_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<StorefrontConfig> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return DEFAULT_CONFIG;
+    const cachedLogo =
+      typeof parsed.logoUrl === 'string' ? parsed.logoUrl : '';
+    return {
+      ...DEFAULT_CONFIG,
+      ...parsed,
+      logoUrl: cachedLogo,
+    };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+function persistStorefrontCache(config: StorefrontConfig) {
+  try {
+    localStorage.setItem(STOREFRONT_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadInitialCart(): CartItem[] {
   try {
@@ -74,7 +101,8 @@ function loadInitialActiveVin(): ActiveVinVehicle | null {
 
 export default function App() {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
-  const [storefront, setStorefront] = useState<StorefrontConfig>(DEFAULT_CONFIG);
+  const [storefront, setStorefront] = useState<StorefrontConfig>(loadInitialStorefront);
+  const [isLoadingSettings, setIsLoadingSettings] = useState(true);
   const [cutoff, setCutoff] = useState(() => getShippingCutoffStatus());
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId | 'all'>('all');
@@ -159,7 +187,11 @@ export default function App() {
     fetch('/api/config')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data?.storefront) setStorefront(data.storefront as StorefrontConfig);
+        if (data?.storefront) {
+          const next = data.storefront as StorefrontConfig;
+          setStorefront(next);
+          persistStorefrontCache(next);
+        }
         if (Array.isArray(data?.activeGroups)) {
           setActiveGroups(data.activeGroups as DynamicCatalogGroup[]);
         }
@@ -167,7 +199,10 @@ export default function App() {
           setWarehouseTotalInStock(data.warehouseTotalInStock);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setIsLoadingSettings(false);
+      });
   }, []);
 
   const fetchSearch = useCallback(
@@ -392,6 +427,7 @@ export default function App() {
 
       <Header
         storefront={storefront}
+        isLoadingSettings={isLoadingSettings}
         cutoff={cutoff}
         cartCount={cartCount}
         customer={customer}
@@ -413,7 +449,11 @@ export default function App() {
 
       {isAdminRoute ? (
         <AdminView
-          onStorefrontUpdated={setStorefront}
+          onStorefrontUpdated={(next) => {
+            setStorefront(next);
+            persistStorefrontCache(next);
+            setIsLoadingSettings(false);
+          }}
           onCatalogMutated={() => {
             loadStorefrontConfig();
             fetchSearch(searchQuery, selectedCategory, selectedGroup);
@@ -422,6 +462,7 @@ export default function App() {
       ) : (
         <StorefrontView
           storefront={storefront}
+          isLoadingSettings={isLoadingSettings}
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
           onRunSearch={(q, cat, grp) =>

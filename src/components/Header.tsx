@@ -6,6 +6,7 @@ import { CdcMark } from './CdcMark';
 
 interface HeaderProps {
   storefront: StorefrontConfig;
+  isLoadingSettings?: boolean;
   cutoff: ShippingCutoffInfo;
   cartCount: number;
   customer: CustomerProfile | null;
@@ -19,6 +20,7 @@ interface HeaderProps {
 
 export function Header({
   storefront,
+  isLoadingSettings = false,
   cutoff,
   cartCount,
   customer,
@@ -82,8 +84,10 @@ export function Header({
                   alt={storefront.storeName}
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
-                  className="h-8 w-8 object-contain rounded"
+                  className="h-10 w-10 object-contain rounded shrink-0"
                 />
+              ) : isLoadingSettings ? (
+                <span aria-hidden="true" className="h-10 w-10 rounded shrink-0" />
               ) : (
                 <CdcMark />
               )}

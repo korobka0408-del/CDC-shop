@@ -33,6 +33,7 @@ import { VinVehicleCard } from './VinVehicleCard';
 
 interface StorefrontViewProps {
   storefront: StorefrontConfig;
+  isLoadingSettings?: boolean;
   searchQuery: string;
   onSearchQueryChange: (val: string) => void;
   onRunSearch: (query: string, category?: CategoryId | 'all', group?: WarehouseGroupId | 'all') => void;
@@ -92,6 +93,7 @@ function saveSearchHistory(items: string[]) {
 
 export function StorefrontView({
   storefront,
+  isLoadingSettings = false,
   searchQuery,
   onSearchQueryChange,
   onRunSearch,
@@ -122,6 +124,7 @@ export function StorefrontView({
   vinInputRef,
 }: StorefrontViewProps) {
   const [heroImgError, setHeroImgError] = useState(false);
+  const [footerLogoFailed, setFooterLogoFailed] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [searchHistory, setSearchHistory] = useState<string[]>(loadSearchHistory);
   const [openHistorySlot, setOpenHistorySlot] = useState<'hero' | 'catalog' | null>(null);
@@ -129,6 +132,10 @@ export function StorefrontView({
   const resultsRef = useRef<HTMLElement>(null);
   const heroSearchWrapRef = useRef<HTMLDivElement>(null);
   const catalogSearchWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setFooterLogoFailed(false);
+  }, [storefront.logoUrl]);
 
   const normalizedVinDraft = normalizeVinInput(vinDraft);
   const draftHasForbidden = hasForbiddenVinLetters(vinDraft);
@@ -949,7 +956,19 @@ export function StorefrontView({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 pb-8 border-b border-white/10">
             <div>
               <div className="flex items-center gap-2.5">
-                <CdcMark className="bg-[#1D4ED8]" />
+                {storefront.logoUrl && !footerLogoFailed ? (
+                  <img
+                    src={storefront.logoUrl}
+                    alt={storefront.storeName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setFooterLogoFailed(true)}
+                    className="h-10 w-10 object-contain rounded shrink-0"
+                  />
+                ) : isLoadingSettings ? (
+                  <span aria-hidden="true" className="h-10 w-10 rounded shrink-0" />
+                ) : (
+                  <CdcMark className="bg-[#1D4ED8]" />
+                )}
                 <p
                   className="text-lg font-extrabold text-white tracking-tight"
                   style={{ fontFamily: 'var(--font-display)' }}
