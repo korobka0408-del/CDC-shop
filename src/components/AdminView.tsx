@@ -97,26 +97,53 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const logoClearedRef = useRef(false);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const hydrateSettings = useCallback((s: AdminSettingsResponse) => {
-    setSettings(s);
-    setMarkupPercent(String(s.markupPercent));
-    setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
-    setWarehouseScriptUrl(s.warehouseScriptUrl || '');
-    setUniqueTradeApiUrl(s.uniqueTradeApiUrl || '');
-    setUniqueTradeLogin(s.uniqueTradeLogin || '');
-    setUniqueTradeApiKey('');
-    setUniqueTradeMode(s.uniqueTradeMode || 'demo');
-    setAutonovaAuthUrl(s.autonovaAuthUrl || 'https://autonovad.ua');
-    setAutonovaCatalogUrl(s.autonovaCatalogUrl || 'https://autonovad.ua');
-    setAutonovaLogin(s.autonovaLogin || '');
-    setAutonovaPassword('');
-    setAutonovaClientId(s.autonovaClientId || '');
-    setStorefrontDraft(s.storefront);
+  const readCachedLogoUrl = useCallback((): string => {
+    try {
+      const raw =
+        localStorage.getItem('cdc_shop_settings') ||
+        localStorage.getItem('cdc_storefront_v1');
+      if (!raw) return '';
+      const parsed = JSON.parse(raw) as { logoUrl?: unknown; emblemUrl?: unknown } | null;
+      if (!parsed || typeof parsed !== 'object') return '';
+      if (typeof parsed.logoUrl === 'string' && parsed.logoUrl.trim()) {
+        return parsed.logoUrl.trim();
+      }
+      if (typeof parsed.emblemUrl === 'string' && parsed.emblemUrl.trim()) {
+        return parsed.emblemUrl.trim();
+      }
+      return '';
+    } catch {
+      return '';
+    }
   }, []);
+
+  const hydrateSettings = useCallback(
+    (s: AdminSettingsResponse) => {
+      setSettings(s);
+      setMarkupPercent(String(s.markupPercent));
+      setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
+      setWarehouseScriptUrl(s.warehouseScriptUrl || '');
+      setUniqueTradeApiUrl(s.uniqueTradeApiUrl || '');
+      setUniqueTradeLogin(s.uniqueTradeLogin || '');
+      setUniqueTradeApiKey('');
+      setUniqueTradeMode(s.uniqueTradeMode || 'demo');
+      setAutonovaAuthUrl(s.autonovaAuthUrl || 'https://autonovad.ua');
+      setAutonovaCatalogUrl(s.autonovaCatalogUrl || 'https://autonovad.ua');
+      setAutonovaLogin(s.autonovaLogin || '');
+      setAutonovaPassword('');
+      setAutonovaClientId(s.autonovaClientId || '');
+      const serverLogo = (s.storefront.logoUrl || '').trim();
+      const preservedLogo =
+        serverLogo || (!logoClearedRef.current ? readCachedLogoUrl() : '');
+      setStorefrontDraft({ ...s.storefront, logoUrl: preservedLogo });
+    },
+    [readCachedLogoUrl]
+  );
 
   const fetchAdminData = useCallback(
     async (bearer: string) => {
@@ -291,8 +318,16 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         return;
       }
       const nextSettings = data.settings as AdminSettingsResponse;
-      hydrateSettings(nextSettings);
-      onStorefrontUpdated(nextSettings.storefront);
+      const effectiveLogo =
+        (nextSettings.storefront.logoUrl || '').trim() ||
+        (!logoClearedRef.current ? (storefrontDraft.logoUrl || '').trim() || readCachedLogoUrl() : '');
+      const effectiveStorefront: StorefrontConfig = {
+        ...nextSettings.storefront,
+        logoUrl: effectiveLogo,
+      };
+      hydrateSettings({ ...nextSettings, storefront: effectiveStorefront });
+      onStorefrontUpdated(effectiveStorefront);
+      logoClearedRef.current = false;
       onCatalogMutated();
       setFeedback({ type: 'ok', text: 'Налаштування збережено. Вітрина та ціни оновлено.' });
     } catch {
@@ -466,18 +501,24 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
     setUploadingLogo(true);
     try {
       const dataUrl = await compressImageFile(file, {
-        maxDimension: 320,
-        quality: 0.88,
+        maxDimension: 360,
+        maxHeight: 120,
+        quality: 0.85,
+        maxLength: 15_000,
         preserveTransparency: true,
       });
-      if (dataUrl.length > 500_000) {
-        setFeedback({ type: 'err', text: 'Файл емблеми занадто великий після стиснення.' });
+      if (dataUrl.length > 45_000) {
+        setFeedback({
+          type: 'err',
+          text: 'Емблема занадто велика навіть після стиснення (перевищує ліміт комірки Google Таблиці). Спробуйте простіше зображення.',
+        });
         return;
       }
+      logoClearedRef.current = false;
       setStorefrontDraft({ ...storefrontDraft, logoUrl: dataUrl });
       setFeedback({
         type: 'ok',
-        text: 'Емблему завантажено. Натисніть «Зберегти всі налаштування», щоб відобразити її в шапці сайту.',
+        text: `Емблему стиснено (${dataUrl.length.toLocaleString('uk-UA')} символів). Натисніть «Зберегти всі налаштування», щоб оновити шапку сайту.`,
       });
     } catch (err) {
       setFeedback({
@@ -1328,7 +1369,10 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
                           {storefrontDraft.logoUrl && (
                             <button
                               type="button"
-                              onClick={() => setStorefrontDraft({ ...storefrontDraft, logoUrl: '' })}
+                              onClick={() => {
+                                logoClearedRef.current = true;
+                                setStorefrontDraft({ ...storefrontDraft, logoUrl: '' });
+                              }}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] bg-white hover:bg-[#FEF2F2] border border-[#FECACA] rounded-lg cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

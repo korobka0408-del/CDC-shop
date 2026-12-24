@@ -48,24 +48,48 @@ const DEFAULT_CONFIG: StorefrontConfig = {
 
 const CART_STORAGE_KEY = 'cdc_cart_v1';
 const ACTIVE_VIN_STORAGE_KEY = 'cdc_active_vin_v1';
-const STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
+const STOREFRONT_STORAGE_KEY = 'cdc_shop_settings';
+const LEGACY_STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
 
-function loadInitialStorefront(): StorefrontConfig {
+function readCachedStorefront(): Partial<StorefrontConfig> | null {
   try {
-    const raw = localStorage.getItem(STOREFRONT_STORAGE_KEY);
-    if (!raw) return DEFAULT_CONFIG;
+    const raw =
+      localStorage.getItem(STOREFRONT_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_STOREFRONT_STORAGE_KEY);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StorefrontConfig> | null;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return DEFAULT_CONFIG;
-    const cachedLogo =
-      typeof parsed.logoUrl === 'string' ? parsed.logoUrl : '';
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const emblemAlias = (parsed as { emblemUrl?: unknown }).emblemUrl;
+    const logoUrl =
+      typeof parsed.logoUrl === 'string' && parsed.logoUrl.trim()
+        ? parsed.logoUrl.trim()
+        : typeof emblemAlias === 'string' && emblemAlias.trim()
+          ? emblemAlias.trim()
+          : '';
     return {
-      ...DEFAULT_CONFIG,
       ...parsed,
-      logoUrl: cachedLogo,
+      logoUrl,
     };
   } catch {
-    return DEFAULT_CONFIG;
+    return null;
   }
+}
+
+function loadInitialStorefront(): StorefrontConfig {
+  const cached = readCachedStorefront();
+  if (!cached) return DEFAULT_CONFIG;
+  return {
+    ...DEFAULT_CONFIG,
+    ...cached,
+    logoUrl: typeof cached.logoUrl === 'string' ? cached.logoUrl : '',
+  };
+}
+
+function mergeWithCachedLogo(incoming: StorefrontConfig): StorefrontConfig {
+  const incomingLogo = (incoming.logoUrl || '').trim();
+  if (incomingLogo) return { ...incoming, logoUrl: incomingLogo };
+  const cachedLogo = (readCachedStorefront()?.logoUrl || '').trim();
+  return cachedLogo ? { ...incoming, logoUrl: cachedLogo } : { ...incoming, logoUrl: '' };
 }
 
 function persistStorefrontCache(config: StorefrontConfig) {
@@ -188,9 +212,9 @@ export default function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.storefront) {
-          const next = data.storefront as StorefrontConfig;
-          setStorefront(next);
-          persistStorefrontCache(next);
+          const merged = mergeWithCachedLogo(data.storefront as StorefrontConfig);
+          setStorefront(merged);
+          persistStorefrontCache(merged);
         }
         if (Array.isArray(data?.activeGroups)) {
           setActiveGroups(data.activeGroups as DynamicCatalogGroup[]);

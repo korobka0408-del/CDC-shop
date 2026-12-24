@@ -2701,6 +2701,7 @@ async function handler(req, res) {
             action: "settings_updated",
             data: {
               storeName: db.storefront.storeName,
+              logoUrl: db.storefront.logoUrl.length <= 45e3 ? db.storefront.logoUrl : "",
               phonePrimary: db.storefront.phonePrimary,
               email: db.storefront.email,
               workHours: db.storefront.workHours,
