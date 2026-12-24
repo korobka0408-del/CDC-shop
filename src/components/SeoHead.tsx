@@ -43,6 +43,75 @@ function upsertJsonLd(id: string, data: Record<string, unknown> | null) {
   if (!existing) document.head.appendChild(script);
 }
 
+const DEFAULT_CDC_FAVICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%232D3748'/%3E%3Cstop offset='50%25' stop-color='%2312161C'/%3E%3Cstop offset='100%25' stop-color='%23050608'/%3E%3C/linearGradient%3E%3ClinearGradient id='rim' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%23E2E8F0'/%3E%3Cstop offset='50%25' stop-color='%2394A3B8'/%3E%3Cstop offset='100%25' stop-color='%23475569'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='14' fill='url(%23bg)' stroke='url(%23rim)' stroke-width='3'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='Arial,Helvetica,sans-serif' font-size='22' font-weight='800' letter-spacing='1' fill='%23F8FAFC'%3ECDC%3C/text%3E%3C/svg%3E";
+
+function isSafeIconUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:')) {
+    return /^data:image\/(jpeg|jpg|png|webp|svg\+xml|x-icon|vnd\.microsoft\.icon)(;|,)/i.test(
+      trimmed
+    );
+  }
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function detectIconMimeType(href: string): string | null {
+  const dataMatch = href.match(/^data:(image\/[a-z0-9.+-]+)[;,]/i);
+  if (dataMatch) return dataMatch[1].toLowerCase();
+  const clean = href.split('?')[0].split('#')[0].toLowerCase();
+  if (clean.endsWith('.svg')) return 'image/svg+xml';
+  if (clean.endsWith('.png')) return 'image/png';
+  if (clean.endsWith('.webp')) return 'image/webp';
+  if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+  if (clean.endsWith('.ico')) return 'image/x-icon';
+  return null;
+}
+
+function upsertFaviconLinks(href: string) {
+  const mime = detectIconMimeType(href);
+  const rels: Array<{ rel: string; setType: boolean }> = [
+    { rel: 'icon', setType: true },
+    { rel: 'shortcut icon', setType: true },
+    { rel: 'apple-touch-icon', setType: false },
+  ];
+  for (const { rel, setType } of rels) {
+    let link = document.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.setAttribute('rel', rel);
+      document.head.appendChild(link);
+    }
+    if (setType) {
+      if (mime) {
+        link.setAttribute('type', mime);
+      } else {
+        link.removeAttribute('type');
+      }
+    }
+    if (link.getAttribute('href') !== href) {
+      link.setAttribute('href', href);
+    }
+  }
+}
+
+function resolveEffectiveEmblemUrl(storefront: StorefrontConfig): string {
+  const direct = (storefront.logoUrl || '').trim();
+  if (direct && isSafeIconUrl(direct)) return direct;
+  const emblemAlias = (storefront as StorefrontConfig & { emblemUrl?: unknown }).emblemUrl;
+  if (typeof emblemAlias === 'string' && isSafeIconUrl(emblemAlias)) {
+    return emblemAlias.trim();
+  }
+  return DEFAULT_CDC_FAVICON;
+}
+
 export function SeoHead({
   storefront,
   selectedCategory,
@@ -54,6 +123,9 @@ export function SeoHead({
   useEffect(() => {
     const storeName = storefront.storeName || 'Car Dream Custom';
     const origin = window.location.origin;
+
+    // Always keep browser tab icon & apple-touch-icon in sync with the uploaded emblem
+    upsertFaviconLinks(resolveEffectiveEmblemUrl(storefront));
 
     if (isAdminRoute) {
       document.title = `Налаштування — ${storeName}`;
