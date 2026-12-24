@@ -48,6 +48,7 @@ export interface PublicProduct {
   description: string;
   specs: Record<string, string>;
   image?: string;
+  imageUrl?: string;
 }
 
 export function getProductDiscountInfo(product: PublicProduct): {
@@ -176,6 +177,8 @@ export interface CustomerProfile {
   firstName: string;
   lastName: string;
   phone: string;
+  email?: string;
+  authProvider?: 'local' | 'google';
   createdAt: string;
   savedDelivery: CustomerDeliveryDefaults;
 }
@@ -269,6 +272,7 @@ export interface AdminSettingsResponse {
   autotechnicsCsvCount: number;
   autotechnicsCsvUpdatedAt: string | null;
   autotechnicsCsvFilename: string | null;
+  googleOAuthClientId: string;
   storefront: StorefrontConfig;
   currentAdminAccount: AdminAccountPublic;
   customersCount: number;

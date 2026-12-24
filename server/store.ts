@@ -27,11 +27,13 @@ import {
 } from '../src/types';
 import {
   fetchAdminAccountsFromStoreSheet,
+  fetchStoreSheetData,
   formatDeliveryLabel,
   type InventoryRecord,
   pushToStoreSheet,
   queryAutonovaApi,
   queryUniqueTradeApi,
+  saveSettingsToStoreSheet,
 } from './integrations';
 import { decodeVin, decodeVinAsync, isLikelyVin, normalizeVin } from './vin';
 import {
@@ -55,6 +57,9 @@ interface CustomerRecord {
   lastName: string;
   phone: string;
   normalizedPhone: string;
+  email?: string;
+  googleSub?: string;
+  authProvider?: 'local' | 'google';
   passwordHash: string;
   createdAt: string;
   savedDelivery: CustomerDeliveryDefaults;
@@ -77,6 +82,7 @@ interface ServerDb {
   autonovaLogin: string;
   autonovaPassword: string;
   autonovaClientId: string;
+  googleOAuthClientId: string;
   autotechnicsCsvUpdatedAt: string | null;
   autotechnicsCsvFilename: string | null;
   autotechnicsItems: InventoryRecord[];
@@ -116,9 +122,11 @@ if (IS_VERCEL && !process.env.SESSION_SECRET) {
 }
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
-// Short in-memory cache so serverless logins don't re-fetch the Google Sheet on every request
+// Short in-memory cache so serverless instances hydrate from Google Sheet once per interval
 const SHEET_ADMIN_SYNC_TTL_MS = 1000 * 60 * 5;
+const SHEET_SETTINGS_SYNC_TTL_MS = 1000 * 60 * 2;
 let lastSheetAdminSyncAt = 0;
+let lastSheetSettingsSyncAt = 0;
 
 const DEFAULT_STOREFRONT: StorefrontConfig = {
   storeName: 'Car Dream Custom',
@@ -236,6 +244,7 @@ function createInitialDb(): ServerDb {
     autonovaLogin: '',
     autonovaPassword: '',
     autonovaClientId: '',
+    googleOAuthClientId: '',
     autotechnicsCsvUpdatedAt: null,
     autotechnicsCsvFilename: null,
     autotechnicsItems: [],
@@ -276,6 +285,10 @@ export function getDb(): ServerDb {
         ...parsed,
         storeSheetScriptUrl: parsed.storeSheetScriptUrl || envStoreSheetUrl,
         warehouseScriptUrl: parsed.warehouseScriptUrl || envWarehouseUrl,
+        googleOAuthClientId:
+          typeof parsed.googleOAuthClientId === 'string' && parsed.googleOAuthClientId.trim()
+            ? parsed.googleOAuthClientId.trim()
+            : (process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
         adminAccounts:
           Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length === 2
             ? parsed.adminAccounts
@@ -368,6 +381,145 @@ async function syncAdminAccountsFromSheetIfNeeded(force = false): Promise<void> 
       changed = true;
     }
   }
+  if (changed) {
+    saveDb(db);
+  }
+}
+
+export function buildPersistedSettingsSnapshot(options?: {
+  includeAdminAccounts?: boolean;
+}): Record<string, unknown> {
+  const db = getDb();
+  const safeLogo = db.storefront.logoUrl && db.storefront.logoUrl.length <= 45_000
+    ? db.storefront.logoUrl
+    : '';
+  const productPhotos = getSheetSafeProductPhotos();
+  const warehousePhotos = getSheetSafeWarehousePhotos();
+  const snapshot: Record<string, unknown> = {
+    tab: 'Налаштування',
+    storeName: db.storefront.storeName,
+    logoUrl: safeLogo,
+    phonePrimary: db.storefront.phonePrimary,
+    email: db.storefront.email,
+    workHours: db.storefront.workHours,
+    markupPercent: db.markupPercent,
+    googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
+    storefront: {
+      ...db.storefront,
+      logoUrl: safeLogo,
+    },
+    productPhotos,
+    warehousePhotos,
+    updatedAt: new Date().toISOString(),
+  };
+  if (options?.includeAdminAccounts) {
+    snapshot.adminAccounts = db.adminAccounts.map((a) => ({
+      id: a.id,
+      adminId: a.id,
+      displayName: a.displayName,
+      login: a.login,
+      passwordHash: a.passwordHash,
+    }));
+  }
+  return snapshot;
+}
+
+/**
+ * Hydrates persisted storefront settings, emblem, productPhotos, Google OAuth Client ID,
+ * and hashed admin accounts from Google Apps Script (?action=getData).
+ * Strictly non-destructive: empty values from the sheet NEVER erase non-empty saved data.
+ */
+export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise<void> {
+  const db = getDb();
+  if (!db.storeSheetScriptUrl) return;
+  const now = Date.now();
+  if (!force && now - lastSheetSettingsSyncAt < SHEET_SETTINGS_SYNC_TTL_MS) return;
+  lastSheetSettingsSyncAt = now;
+
+  const sheetRes = await fetchStoreSheetData(db.storeSheetScriptUrl, 4500);
+  if (!sheetRes.ok) return;
+
+  const { settings, storefront, productPhotos, warehousePhotos, adminAccounts, markupPercent, googleOAuthClientId } =
+    sheetRes.data;
+  let changed = false;
+
+  if (typeof markupPercent === 'number' && db.markupPercent !== markupPercent) {
+    db.markupPercent = markupPercent;
+    changed = true;
+  }
+
+  if (googleOAuthClientId && db.googleOAuthClientId !== googleOAuthClientId) {
+    db.googleOAuthClientId = googleOAuthClientId;
+    changed = true;
+  }
+
+  // Merge non-empty storefront fields only
+  const sfFields: Array<keyof StorefrontConfig> = [
+    'storeName',
+    'shortLogo',
+    'logoUrl',
+    'phonePrimary',
+    'phoneSecondary',
+    'email',
+    'city',
+    'pickupAddress',
+    'workHours',
+    'ibanRecipient',
+    'ibanCode',
+    'ibanEdrpou',
+    'heroTitle',
+    'heroSubtitle',
+    'heroCta',
+  ];
+  for (const field of sfFields) {
+    const candidate =
+      (storefront && typeof storefront[field] === 'string' && (storefront[field] as string).trim()) ||
+      (settings && typeof settings[field] === 'string' && (settings[field] as string).trim()) ||
+      '';
+    if (!candidate) continue;
+    if (field === 'logoUrl' && !isSafePhotoValue(candidate)) continue;
+    if (db.storefront[field] !== candidate) {
+      db.storefront = { ...db.storefront, [field]: candidate };
+      changed = true;
+    }
+  }
+
+  // Merge non-empty productPhotos / warehousePhotos entries only
+  const photoSources = [warehousePhotos, productPhotos];
+  for (const src of photoSources) {
+    if (!src) continue;
+    for (const [rawKey, rawVal] of Object.entries(src)) {
+      if (typeof rawVal !== 'string') continue;
+      const key = rawKey.trim();
+      const val = rawVal.trim();
+      if (!key || !val || !isSafePhotoValue(val)) continue;
+      if (db.warehousePhotos[key] !== val) {
+        db.warehousePhotos[key] = val;
+        changed = true;
+      }
+      if (!key.startsWith('wh-') && !key.startsWith('autonova') && !key.startsWith('unique')) {
+        const upper = key.toUpperCase();
+        if (db.warehousePhotos[upper] !== val) {
+          db.warehousePhotos[upper] = val;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  // Merge hashed admin accounts only
+  for (const row of adminAccounts) {
+    const id = row.adminId || row.id;
+    const match = db.adminAccounts.find((a) => a.id === id);
+    if (!match || !row.login || !row.passwordHash) continue;
+    if (match.login !== row.login || match.passwordHash !== row.passwordHash) {
+      match.login = row.login;
+      match.passwordHash = row.passwordHash;
+      if (row.displayName) match.displayName = row.displayName;
+      changed = true;
+    }
+  }
+
   if (changed) {
     saveDb(db);
   }
@@ -480,23 +632,29 @@ export async function updateAdminAccountCredentials(params: {
   actor.login = cleanLogin;
   saveDb(db);
 
-  // Sync only this administrator's updated credentials (password kept hashed) to the store Google Sheet
+  // Sync only this administrator's updated credentials (password kept hashed) + settings snapshot to the store Google Sheet
   let sheetSynced = false;
   if (db.storeSheetScriptUrl) {
     try {
-      const sheetRes = await pushToStoreSheet(db.storeSheetScriptUrl, {
-        action: 'admin_account_updated',
-        data: {
-          tab: 'Налаштування',
-          adminId: actor.id,
-          displayName: actor.displayName,
-          login: actor.login,
-          passwordHash: actor.passwordHash,
-          passwordUpdated: passwordChanged,
-          updatedAt: new Date().toISOString(),
-        },
-      });
-      if (sheetRes.ok) {
+      const [acctRes, settingsRes] = await Promise.all([
+        pushToStoreSheet(db.storeSheetScriptUrl, {
+          action: 'admin_account_updated',
+          data: {
+            tab: 'Налаштування',
+            adminId: actor.id,
+            displayName: actor.displayName,
+            login: actor.login,
+            passwordHash: actor.passwordHash,
+            passwordUpdated: passwordChanged,
+            updatedAt: new Date().toISOString(),
+          },
+        }),
+        saveSettingsToStoreSheet(
+          db.storeSheetScriptUrl,
+          buildPersistedSettingsSnapshot({ includeAdminAccounts: true })
+        ),
+      ]);
+      if (acctRes.ok || settingsRes.ok) {
         sheetSynced = true;
         const cur = getDb();
         cur.storeSheetLastPush = new Date().toISOString();
@@ -527,6 +685,8 @@ function toCustomerProfile(rec: CustomerRecord): CustomerProfile {
     firstName: rec.firstName,
     lastName: rec.lastName,
     phone: rec.phone,
+    email: rec.email,
+    authProvider: rec.authProvider || 'local',
     createdAt: rec.createdAt,
     savedDelivery: rec.savedDelivery,
   };
@@ -617,6 +777,139 @@ export function loginCustomer(params: {
   }
   const token = signToken({ role: 'customer', customerId: record.id }, 1000 * 60 * 60 * 24 * 30);
   return { ok: true, token, customer: toCustomerProfile(record) };
+}
+
+export async function loginOrRegisterGoogleCustomer(params: {
+  credential: string;
+}): Promise<{ ok: true; token: string; customer: CustomerProfile; isNew: boolean } | { ok: false; error: string }> {
+  const credential = (params.credential || '').trim();
+  if (!credential) {
+    return { ok: false, error: 'Не отримано токен авторизації Google.' };
+  }
+
+  const db = getDb();
+  const configuredClientId = (
+    db.googleOAuthClientId ||
+    process.env.GOOGLE_OAUTH_CLIENT_ID ||
+    ''
+  ).trim();
+  if (!configuredClientId) {
+    return {
+      ok: false,
+      error: 'Вхід через Google ще не налаштований. Вкажіть Google OAuth Client ID в адмін-панелі.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  let info: Record<string, unknown>;
+  try {
+    const res = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
+      { signal: controller.signal, headers: { Accept: 'application/json' } }
+    );
+    if (!res.ok) {
+      return { ok: false, error: 'Не вдалося перевірити Google-акаунт. Спробуйте ще раз.' };
+    }
+    info = (await res.json()) as Record<string, unknown>;
+  } catch {
+    return { ok: false, error: 'Помилка звʼязку з Google під час перевірки акаунту.' };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const aud = typeof info.aud === 'string' ? info.aud.trim() : '';
+  const sub = typeof info.sub === 'string' ? info.sub.trim() : '';
+  const email = typeof info.email === 'string' ? info.email.trim().toLowerCase() : '';
+  const emailVerified = info.email_verified === true || info.email_verified === 'true';
+
+  if (!aud || aud !== configuredClientId) {
+    return { ok: false, error: 'Google OAuth Client ID не збігається з налаштуваннями магазину.' };
+  }
+  if (!sub || !email || !emailVerified) {
+    return { ok: false, error: 'Google не підтвердив електронну пошту цього акаунту.' };
+  }
+
+  const givenName =
+    typeof info.given_name === 'string' && info.given_name.trim()
+      ? info.given_name.trim().slice(0, 60)
+      : '';
+  const familyName =
+    typeof info.family_name === 'string' && info.family_name.trim()
+      ? info.family_name.trim().slice(0, 60)
+      : '';
+  const fullName =
+    typeof info.name === 'string' && info.name.trim() ? info.name.trim() : '';
+  const fallbackFirst = fullName.split(/\s+/)[0] || email.split('@')[0] || 'Покупець';
+  const fallbackLast = fullName.split(/\s+/).slice(1).join(' ');
+
+  const firstName = givenName || fallbackFirst.slice(0, 60);
+  const lastName = familyName || fallbackLast.slice(0, 60);
+
+  let record = db.customers.find(
+    (c) =>
+      (c.googleSub && c.googleSub === sub) ||
+      (c.email && c.email.trim().toLowerCase() === email)
+  );
+  let isNew = false;
+
+  if (!record) {
+    isNew = true;
+    record = {
+      id: `cust-g-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      firstName,
+      lastName,
+      phone: '',
+      normalizedPhone: '',
+      email,
+      googleSub: sub,
+      authProvider: 'google',
+      passwordHash: hashPassword(crypto.randomBytes(32).toString('hex')),
+      createdAt: new Date().toISOString(),
+      savedDelivery: {
+        deliveryMethod: 'nova-poshta',
+        city: '',
+        postalIndex: '',
+        branch: '',
+      },
+    };
+    db.customers.unshift(record);
+  } else {
+    if (!record.googleSub) record.googleSub = sub;
+    if (!record.email) record.email = email;
+    if (!record.firstName && firstName) record.firstName = firstName;
+    if (!record.lastName && lastName) record.lastName = lastName;
+    if (!record.authProvider) record.authProvider = 'google';
+  }
+  saveDb(db);
+
+  // Sync Google customer to store's Google Sheet ("Покупці" tab)
+  if (db.storeSheetScriptUrl && isNew) {
+    pushToStoreSheet(db.storeSheetScriptUrl, {
+      action: 'customer_registered',
+      data: {
+        tab: 'Покупці',
+        id: record.id,
+        firstName: record.firstName,
+        lastName: record.lastName,
+        email: record.email || '',
+        phone: record.phone || '',
+        authProvider: 'google',
+        createdAt: record.createdAt,
+      },
+    })
+      .then((res) => {
+        if (res.ok) {
+          const cur = getDb();
+          cur.storeSheetLastPush = new Date().toISOString();
+          saveDb(cur);
+        }
+      })
+      .catch(() => {});
+  }
+
+  const token = signToken({ role: 'customer', customerId: record.id }, 1000 * 60 * 60 * 24 * 30);
+  return { ok: true, token, customer: toCustomerProfile(record), isNew };
 }
 
 export function verifyCustomerToken(authHeader?: string): CustomerRecord | null {
@@ -728,19 +1021,39 @@ export function isSafePhotoValue(raw: string): boolean {
   }
 }
 
+function findWarehousePhotoEntry(
+  warehousePhotos: Record<string, string>,
+  sku: string | undefined,
+  id: string | undefined
+): { found: boolean; value: string } {
+  const candidates: string[] = [];
+  if (sku) {
+    const trimmed = sku.trim();
+    if (trimmed) {
+      candidates.push(trimmed.toUpperCase(), normalizePhotoKey(trimmed));
+    }
+  }
+  if (id) {
+    const trimmed = id.trim();
+    if (trimmed) {
+      candidates.push(trimmed, normalizePhotoKey(trimmed));
+    }
+  }
+  for (const key of candidates) {
+    if (Object.prototype.hasOwnProperty.call(warehousePhotos, key)) {
+      return { found: true, value: (warehousePhotos[key] || '').trim() };
+    }
+  }
+  return { found: false, value: '' };
+}
+
 export function resolveWarehousePhoto(
   rec: InventoryRecord,
   warehousePhotos: Record<string, string>
 ): string | undefined {
-  const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : '';
-  const idKey = rec.id ? normalizePhotoKey(rec.id) : '';
-  if (skuKey && Object.prototype.hasOwnProperty.call(warehousePhotos, skuKey)) {
-    const val = warehousePhotos[skuKey].trim();
-    return val || undefined;
-  }
-  if (idKey && Object.prototype.hasOwnProperty.call(warehousePhotos, idKey)) {
-    const val = warehousePhotos[idKey].trim();
-    return val || undefined;
+  const entry = findWarehousePhotoEntry(warehousePhotos, rec.sku, rec.id);
+  if (entry.found) {
+    return entry.value || undefined;
   }
   return rec.image?.trim() || undefined;
 }
@@ -750,13 +1063,9 @@ export function applyStoredPhotosToSyncedWarehouse(
   warehousePhotos: Record<string, string>
 ): InventoryRecord[] {
   return items.map((rec) => {
-    const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : '';
-    const idKey = rec.id ? normalizePhotoKey(rec.id) : '';
-    const hasCustomSku = skuKey && Object.prototype.hasOwnProperty.call(warehousePhotos, skuKey);
-    const hasCustomId = idKey && Object.prototype.hasOwnProperty.call(warehousePhotos, idKey);
-    if (hasCustomSku || hasCustomId) {
-      const val = (hasCustomSku ? warehousePhotos[skuKey] : warehousePhotos[idKey]).trim();
-      return { ...rec, image: val || undefined };
+    const entry = findWarehousePhotoEntry(warehousePhotos, rec.sku, rec.id);
+    if (entry.found) {
+      return { ...rec, image: entry.value || undefined };
     }
     return rec;
   });
@@ -766,15 +1075,8 @@ export function getAdminWarehouseItems(): AdminWarehouseItem[] {
   const db = getDb();
   return db.warehouseItems.map((rec) => {
     const price = calculateRetailPrice(rec, db.markupPercent);
-    const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : '';
-    const idKey = rec.id ? normalizePhotoKey(rec.id) : '';
-    const hasCustomSku = skuKey && Object.prototype.hasOwnProperty.call(db.warehousePhotos, skuKey);
-    const hasCustomId = idKey && Object.prototype.hasOwnProperty.call(db.warehousePhotos, idKey);
-    const customPhotoUrl = hasCustomSku
-      ? db.warehousePhotos[skuKey].trim()
-      : hasCustomId
-        ? db.warehousePhotos[idKey].trim()
-        : '';
+    const entry = findWarehousePhotoEntry(db.warehousePhotos, rec.sku, rec.id);
+    const customPhotoUrl = entry.found ? entry.value : '';
     const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || '';
     const baseSalePrice =
       rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
@@ -831,10 +1133,14 @@ export function setWarehouseItemPhoto(params: {
   }
 
   const nextPhotos = { ...db.warehousePhotos };
-  const targetSkuKey = target.sku ? normalizePhotoKey(target.sku) : '';
-  const targetIdKey = target.id ? normalizePhotoKey(target.id) : '';
-  if (targetSkuKey) nextPhotos[targetSkuKey] = trimmed;
-  if (targetIdKey) nextPhotos[targetIdKey] = trimmed;
+  const targetSkuUpper = target.sku ? target.sku.trim().toUpperCase() : '';
+  const targetSkuLower = target.sku ? normalizePhotoKey(target.sku) : '';
+  const targetIdRaw = target.id ? target.id.trim() : '';
+  const targetIdLower = target.id ? normalizePhotoKey(target.id) : '';
+  if (targetSkuUpper) nextPhotos[targetSkuUpper] = trimmed;
+  if (targetSkuLower && targetSkuLower !== targetSkuUpper) nextPhotos[targetSkuLower] = trimmed;
+  if (targetIdRaw) nextPhotos[targetIdRaw] = trimmed;
+  if (targetIdLower && targetIdLower !== targetIdRaw) nextPhotos[targetIdLower] = trimmed;
   db.warehousePhotos = nextPhotos;
 
   target.image = trimmed || undefined;
@@ -843,11 +1149,46 @@ export function setWarehouseItemPhoto(params: {
   return { ok: true, items: getAdminWarehouseItems() };
 }
 
+export function getPublicProductPhotos(): Record<string, string> {
+  const db = getDb();
+  const out: Record<string, string> = {};
+  for (const [rawKey, rawValue] of Object.entries(db.warehousePhotos)) {
+    const value = (rawValue || '').trim();
+    if (!value) continue;
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (key.startsWith('wh-') || key.startsWith('autonova') || key.startsWith('unique')) {
+      out[key] = value;
+    } else {
+      out[key.toUpperCase()] = value;
+    }
+  }
+  for (const rec of db.warehouseItems) {
+    const resolved = resolveWarehousePhoto(rec, db.warehousePhotos);
+    if (!resolved) continue;
+    if (rec.sku?.trim()) out[rec.sku.trim().toUpperCase()] = resolved;
+    if (rec.id?.trim()) out[rec.id.trim()] = resolved;
+  }
+  return out;
+}
+
 export function getSheetSafeWarehousePhotos(): Record<string, string> {
   const db = getDb();
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(db.warehousePhotos)) {
     if (value && /^https?:\/\//i.test(value)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+export function getSheetSafeProductPhotos(): Record<string, string> {
+  const publicMap = getPublicProductPhotos();
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(publicMap)) {
+    if (!value) continue;
+    if (/^https?:\/\//i.test(value) || (value.startsWith('data:image/') && value.length <= 45_000)) {
       out[key] = value;
     }
   }
@@ -892,6 +1233,7 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
     description: rec.description,
     specs: rec.specs,
     image,
+    imageUrl: image,
   };
 }
 
@@ -1283,9 +1625,13 @@ export async function createOrder(
     totalProfit: totalRetail - totalWholesale,
   };
 
-  // Persist customer's delivery address for future orders
+  // Persist customer's delivery address (and phone if missing, e.g. after Google Sign-In) for future orders
   const custRef = db.customers.find((c) => c.id === customer.id);
   if (custRef) {
+    if (!custRef.phone && phone) {
+      custRef.phone = phone;
+      custRef.normalizedPhone = normalizePhone(phone);
+    }
     custRef.savedDelivery = {
       deliveryMethod,
       city: deliveryMethod === 'pickup-cherkasy' ? custRef.savedDelivery.city : finalCity,
@@ -1392,6 +1738,7 @@ export function getAdminSettingsResponse(actingAdminId: AdminAccountId): AdminSe
     autotechnicsCsvCount: db.autotechnicsItems.length,
     autotechnicsCsvUpdatedAt: db.autotechnicsCsvUpdatedAt,
     autotechnicsCsvFilename: db.autotechnicsCsvFilename,
+    googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
     storefront: db.storefront,
     currentAdminAccount: {
       id: actor.id,

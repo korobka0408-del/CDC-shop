@@ -584,6 +584,89 @@ async function pushToStoreSheet(scriptUrl, payload, timeoutMs = 7e3) {
     clearTimeout(timer);
   }
 }
+async function saveSettingsToStoreSheet(scriptUrl, settings, timeoutMs = 7e3) {
+  return pushToStoreSheet(
+    scriptUrl,
+    {
+      action: "saveSettings",
+      settings,
+      data: {
+        tab: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+        ...settings
+      }
+    },
+    timeoutMs
+  );
+}
+function parseAdminAccountRows(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const accounts = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const row = item;
+    const id = typeof row.adminId === "string" ? row.adminId : typeof row.id === "string" ? row.id : void 0;
+    const login = typeof row.login === "string" ? row.login.trim() : void 0;
+    const displayName = typeof row.displayName === "string" ? row.displayName.trim() : void 0;
+    const passwordHash = typeof row.passwordHash === "string" ? row.passwordHash.trim() : void 0;
+    if (id && login && passwordHash && /^[a-f0-9]{16,64}:[a-f0-9]{64,256}$/i.test(passwordHash)) {
+      accounts.push({ id, adminId: id, login, displayName, passwordHash });
+    }
+  }
+  return accounts;
+}
+function asRecord(val) {
+  return val && typeof val === "object" && !Array.isArray(val) ? val : void 0;
+}
+function parseJsonFieldIfString(val) {
+  const rec = asRecord(val);
+  if (rec) return rec;
+  if (typeof val === "string" && val.trim().startsWith("{")) {
+    try {
+      return asRecord(JSON.parse(val));
+    } catch {
+      return void 0;
+    }
+  }
+  return void 0;
+}
+async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
+  const check = validateExternalUrl(scriptUrl);
+  if (!check.ok) return { ok: false };
+  const target = new URL(check.url.toString());
+  target.searchParams.set("action", "getData");
+  try {
+    const payload = await fetchJsonWithTimeout(target.toString(), {}, timeoutMs);
+    const obj = asRecord(payload);
+    if (!obj) return { ok: false };
+    if (obj.success === false && !obj.settings && !obj.data) return { ok: false };
+    const nestedData = asRecord(obj.data);
+    const settingsObj = parseJsonFieldIfString(obj.settings) || parseJsonFieldIfString(nestedData?.settings) || nestedData || obj;
+    const storefrontObj = parseJsonFieldIfString(settingsObj.storefront) || parseJsonFieldIfString(obj.storefront);
+    const productPhotosObj = parseJsonFieldIfString(settingsObj.productPhotos) || parseJsonFieldIfString(obj.productPhotos);
+    const warehousePhotosObj = parseJsonFieldIfString(settingsObj.warehousePhotos) || parseJsonFieldIfString(obj.warehousePhotos);
+    const rawAccounts = settingsObj.adminAccounts ?? obj.adminAccounts ?? nestedData?.adminAccounts;
+    const adminAccounts = parseAdminAccountRows(rawAccounts);
+    const rawMarkup = settingsObj.markupPercent ?? obj.markupPercent;
+    const markupNum = typeof rawMarkup === "number" ? rawMarkup : typeof rawMarkup === "string" && rawMarkup.trim() !== "" ? Number(rawMarkup) : void 0;
+    const markupPercent = markupNum !== void 0 && Number.isFinite(markupNum) && markupNum >= 0 && markupNum <= 500 ? Math.round(markupNum * 10) / 10 : void 0;
+    const rawClientId = settingsObj.googleOAuthClientId ?? obj.googleOAuthClientId;
+    const googleOAuthClientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim() : void 0;
+    return {
+      ok: true,
+      data: {
+        settings: settingsObj,
+        storefront: storefrontObj,
+        productPhotos: productPhotosObj,
+        warehousePhotos: warehousePhotosObj,
+        adminAccounts,
+        markupPercent,
+        googleOAuthClientId
+      }
+    };
+  } catch {
+    return { ok: false };
+  }
+}
 async function fetchAdminAccountsFromStoreSheet(scriptUrl, timeoutMs = 4e3) {
   const check = validateExternalUrl(scriptUrl);
   if (!check.ok) return { ok: false };
@@ -591,26 +674,19 @@ async function fetchAdminAccountsFromStoreSheet(scriptUrl, timeoutMs = 4e3) {
   target.searchParams.set("action", "get_admin_accounts");
   try {
     const payload = await fetchJsonWithTimeout(target.toString(), {}, timeoutMs);
-    if (!payload || typeof payload !== "object") return { ok: false };
-    const obj = payload;
-    const rawList = Array.isArray(obj.adminAccounts) ? obj.adminAccounts : obj.data && typeof obj.data === "object" && Array.isArray(obj.data.adminAccounts) ? obj.data.adminAccounts : obj.settings && typeof obj.settings === "object" && Array.isArray(obj.settings.adminAccounts) ? obj.settings.adminAccounts : null;
-    if (!rawList || rawList.length === 0) return { ok: false };
-    const accounts = [];
-    for (const item of rawList) {
-      if (!item || typeof item !== "object") continue;
-      const row = item;
-      const id = typeof row.adminId === "string" ? row.adminId : typeof row.id === "string" ? row.id : void 0;
-      const login = typeof row.login === "string" ? row.login.trim() : void 0;
-      const displayName = typeof row.displayName === "string" ? row.displayName.trim() : void 0;
-      const passwordHash = typeof row.passwordHash === "string" ? row.passwordHash.trim() : void 0;
-      if (id && login && passwordHash && /^[a-f0-9]{16,64}:[a-f0-9]{64,256}$/i.test(passwordHash)) {
-        accounts.push({ id, adminId: id, login, displayName, passwordHash });
-      }
+    if (payload && typeof payload === "object") {
+      const obj = payload;
+      const rawList = Array.isArray(obj.adminAccounts) ? obj.adminAccounts : obj.data && typeof obj.data === "object" && Array.isArray(obj.data.adminAccounts) ? obj.data.adminAccounts : obj.settings && typeof obj.settings === "object" && Array.isArray(obj.settings.adminAccounts) ? obj.settings.adminAccounts : null;
+      const accounts = parseAdminAccountRows(rawList);
+      if (accounts.length > 0) return { ok: true, accounts };
     }
-    return accounts.length > 0 ? { ok: true, accounts } : { ok: false };
   } catch {
-    return { ok: false };
   }
+  const fullData = await fetchStoreSheetData(scriptUrl, timeoutMs);
+  if (fullData.ok && fullData.data.adminAccounts.length > 0) {
+    return { ok: true, accounts: fullData.data.adminAccounts };
+  }
+  return { ok: false };
 }
 async function queryUniqueTradeApi(params) {
   if (params.mode !== "live" || !params.apiUrl || !params.apiKey) return [];
@@ -1132,7 +1208,9 @@ if (IS_VERCEL && !process.env.SESSION_SECRET) {
 }
 var SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 var SHEET_ADMIN_SYNC_TTL_MS = 1e3 * 60 * 5;
+var SHEET_SETTINGS_SYNC_TTL_MS = 1e3 * 60 * 2;
 var lastSheetAdminSyncAt = 0;
+var lastSheetSettingsSyncAt = 0;
 var DEFAULT_STOREFRONT = {
   storeName: "Car Dream Custom",
   shortLogo: "CDC",
@@ -1238,6 +1316,7 @@ function createInitialDb() {
     autonovaLogin: "",
     autonovaPassword: "",
     autonovaClientId: "",
+    googleOAuthClientId: "",
     autotechnicsCsvUpdatedAt: null,
     autotechnicsCsvFilename: null,
     autotechnicsItems: [],
@@ -1273,6 +1352,7 @@ function getDb() {
         ...parsed,
         storeSheetScriptUrl: parsed.storeSheetScriptUrl || envStoreSheetUrl,
         warehouseScriptUrl: parsed.warehouseScriptUrl || envWarehouseUrl,
+        googleOAuthClientId: typeof parsed.googleOAuthClientId === "string" && parsed.googleOAuthClientId.trim() ? parsed.googleOAuthClientId.trim() : (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
         adminAccounts: Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length === 2 ? parsed.adminAccounts : base.adminAccounts,
         customers: Array.isArray(parsed.customers) ? parsed.customers : [],
         orders: Array.isArray(parsed.orders) ? parsed.orders.filter((o) => o && o.id !== "ord-seed-1041") : [],
@@ -1335,6 +1415,119 @@ async function syncAdminAccountsFromSheetIfNeeded(force = false) {
   if (!sheetRes.ok) return;
   let changed = false;
   for (const row of sheetRes.accounts) {
+    const id = row.adminId || row.id;
+    const match = db.adminAccounts.find((a) => a.id === id);
+    if (!match || !row.login || !row.passwordHash) continue;
+    if (match.login !== row.login || match.passwordHash !== row.passwordHash) {
+      match.login = row.login;
+      match.passwordHash = row.passwordHash;
+      if (row.displayName) match.displayName = row.displayName;
+      changed = true;
+    }
+  }
+  if (changed) {
+    saveDb(db);
+  }
+}
+function buildPersistedSettingsSnapshot(options) {
+  const db = getDb();
+  const safeLogo = db.storefront.logoUrl && db.storefront.logoUrl.length <= 45e3 ? db.storefront.logoUrl : "";
+  const productPhotos = getSheetSafeProductPhotos();
+  const warehousePhotos = getSheetSafeWarehousePhotos();
+  const snapshot = {
+    tab: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+    storeName: db.storefront.storeName,
+    logoUrl: safeLogo,
+    phonePrimary: db.storefront.phonePrimary,
+    email: db.storefront.email,
+    workHours: db.storefront.workHours,
+    markupPercent: db.markupPercent,
+    googleOAuthClientId: (db.googleOAuthClientId || "").trim(),
+    storefront: {
+      ...db.storefront,
+      logoUrl: safeLogo
+    },
+    productPhotos,
+    warehousePhotos,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  if (options?.includeAdminAccounts) {
+    snapshot.adminAccounts = db.adminAccounts.map((a) => ({
+      id: a.id,
+      adminId: a.id,
+      displayName: a.displayName,
+      login: a.login,
+      passwordHash: a.passwordHash
+    }));
+  }
+  return snapshot;
+}
+async function syncStoreSettingsFromSheetIfNeeded(force = false) {
+  const db = getDb();
+  if (!db.storeSheetScriptUrl) return;
+  const now = Date.now();
+  if (!force && now - lastSheetSettingsSyncAt < SHEET_SETTINGS_SYNC_TTL_MS) return;
+  lastSheetSettingsSyncAt = now;
+  const sheetRes = await fetchStoreSheetData(db.storeSheetScriptUrl, 4500);
+  if (!sheetRes.ok) return;
+  const { settings, storefront, productPhotos, warehousePhotos, adminAccounts, markupPercent, googleOAuthClientId } = sheetRes.data;
+  let changed = false;
+  if (typeof markupPercent === "number" && db.markupPercent !== markupPercent) {
+    db.markupPercent = markupPercent;
+    changed = true;
+  }
+  if (googleOAuthClientId && db.googleOAuthClientId !== googleOAuthClientId) {
+    db.googleOAuthClientId = googleOAuthClientId;
+    changed = true;
+  }
+  const sfFields = [
+    "storeName",
+    "shortLogo",
+    "logoUrl",
+    "phonePrimary",
+    "phoneSecondary",
+    "email",
+    "city",
+    "pickupAddress",
+    "workHours",
+    "ibanRecipient",
+    "ibanCode",
+    "ibanEdrpou",
+    "heroTitle",
+    "heroSubtitle",
+    "heroCta"
+  ];
+  for (const field of sfFields) {
+    const candidate = storefront && typeof storefront[field] === "string" && storefront[field].trim() || settings && typeof settings[field] === "string" && settings[field].trim() || "";
+    if (!candidate) continue;
+    if (field === "logoUrl" && !isSafePhotoValue(candidate)) continue;
+    if (db.storefront[field] !== candidate) {
+      db.storefront = { ...db.storefront, [field]: candidate };
+      changed = true;
+    }
+  }
+  const photoSources = [warehousePhotos, productPhotos];
+  for (const src of photoSources) {
+    if (!src) continue;
+    for (const [rawKey, rawVal] of Object.entries(src)) {
+      if (typeof rawVal !== "string") continue;
+      const key = rawKey.trim();
+      const val = rawVal.trim();
+      if (!key || !val || !isSafePhotoValue(val)) continue;
+      if (db.warehousePhotos[key] !== val) {
+        db.warehousePhotos[key] = val;
+        changed = true;
+      }
+      if (!key.startsWith("wh-") && !key.startsWith("autonova") && !key.startsWith("unique")) {
+        const upper = key.toUpperCase();
+        if (db.warehousePhotos[upper] !== val) {
+          db.warehousePhotos[upper] = val;
+          changed = true;
+        }
+      }
+    }
+  }
+  for (const row of adminAccounts) {
     const id = row.adminId || row.id;
     const match = db.adminAccounts.find((a) => a.id === id);
     if (!match || !row.login || !row.passwordHash) continue;
@@ -1432,19 +1625,25 @@ async function updateAdminAccountCredentials(params) {
   let sheetSynced = false;
   if (db.storeSheetScriptUrl) {
     try {
-      const sheetRes = await pushToStoreSheet(db.storeSheetScriptUrl, {
-        action: "admin_account_updated",
-        data: {
-          tab: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
-          adminId: actor.id,
-          displayName: actor.displayName,
-          login: actor.login,
-          passwordHash: actor.passwordHash,
-          passwordUpdated: passwordChanged,
-          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-        }
-      });
-      if (sheetRes.ok) {
+      const [acctRes, settingsRes] = await Promise.all([
+        pushToStoreSheet(db.storeSheetScriptUrl, {
+          action: "admin_account_updated",
+          data: {
+            tab: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+            adminId: actor.id,
+            displayName: actor.displayName,
+            login: actor.login,
+            passwordHash: actor.passwordHash,
+            passwordUpdated: passwordChanged,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          }
+        }),
+        saveSettingsToStoreSheet(
+          db.storeSheetScriptUrl,
+          buildPersistedSettingsSnapshot({ includeAdminAccounts: true })
+        )
+      ]);
+      if (acctRes.ok || settingsRes.ok) {
         sheetSynced = true;
         const cur = getDb();
         cur.storeSheetLastPush = (/* @__PURE__ */ new Date()).toISOString();
@@ -1468,6 +1667,8 @@ function toCustomerProfile(rec) {
     firstName: rec.firstName,
     lastName: rec.lastName,
     phone: rec.phone,
+    email: rec.email,
+    authProvider: rec.authProvider || "local",
     createdAt: rec.createdAt,
     savedDelivery: rec.savedDelivery
   };
@@ -1540,6 +1741,111 @@ function loginCustomer(params) {
   }
   const token = signToken({ role: "customer", customerId: record.id }, 1e3 * 60 * 60 * 24 * 30);
   return { ok: true, token, customer: toCustomerProfile(record) };
+}
+async function loginOrRegisterGoogleCustomer(params) {
+  const credential = (params.credential || "").trim();
+  if (!credential) {
+    return { ok: false, error: "\u041D\u0435 \u043E\u0442\u0440\u0438\u043C\u0430\u043D\u043E \u0442\u043E\u043A\u0435\u043D \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 Google." };
+  }
+  const db = getDb();
+  const configuredClientId = (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim();
+  if (!configuredClientId) {
+    return {
+      ok: false,
+      error: "\u0412\u0445\u0456\u0434 \u0447\u0435\u0440\u0435\u0437 Google \u0449\u0435 \u043D\u0435 \u043D\u0430\u043B\u0430\u0448\u0442\u043E\u0432\u0430\u043D\u0438\u0439. \u0412\u043A\u0430\u0436\u0456\u0442\u044C Google OAuth Client ID \u0432 \u0430\u0434\u043C\u0456\u043D-\u043F\u0430\u043D\u0435\u043B\u0456."
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7e3);
+  let info;
+  try {
+    const res = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
+      { signal: controller.signal, headers: { Accept: "application/json" } }
+    );
+    if (!res.ok) {
+      return { ok: false, error: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0442\u0438 Google-\u0430\u043A\u0430\u0443\u043D\u0442. \u0421\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0449\u0435 \u0440\u0430\u0437." };
+    }
+    info = await res.json();
+  } catch {
+    return { ok: false, error: "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u0437\u0432\u02BC\u044F\u0437\u043A\u0443 \u0437 Google \u043F\u0456\u0434 \u0447\u0430\u0441 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0438 \u0430\u043A\u0430\u0443\u043D\u0442\u0443." };
+  } finally {
+    clearTimeout(timer);
+  }
+  const aud = typeof info.aud === "string" ? info.aud.trim() : "";
+  const sub = typeof info.sub === "string" ? info.sub.trim() : "";
+  const email = typeof info.email === "string" ? info.email.trim().toLowerCase() : "";
+  const emailVerified = info.email_verified === true || info.email_verified === "true";
+  if (!aud || aud !== configuredClientId) {
+    return { ok: false, error: "Google OAuth Client ID \u043D\u0435 \u0437\u0431\u0456\u0433\u0430\u0454\u0442\u044C\u0441\u044F \u0437 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F\u043C\u0438 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443." };
+  }
+  if (!sub || !email || !emailVerified) {
+    return { ok: false, error: "Google \u043D\u0435 \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0432 \u0435\u043B\u0435\u043A\u0442\u0440\u043E\u043D\u043D\u0443 \u043F\u043E\u0448\u0442\u0443 \u0446\u044C\u043E\u0433\u043E \u0430\u043A\u0430\u0443\u043D\u0442\u0443." };
+  }
+  const givenName = typeof info.given_name === "string" && info.given_name.trim() ? info.given_name.trim().slice(0, 60) : "";
+  const familyName = typeof info.family_name === "string" && info.family_name.trim() ? info.family_name.trim().slice(0, 60) : "";
+  const fullName = typeof info.name === "string" && info.name.trim() ? info.name.trim() : "";
+  const fallbackFirst = fullName.split(/\s+/)[0] || email.split("@")[0] || "\u041F\u043E\u043A\u0443\u043F\u0435\u0446\u044C";
+  const fallbackLast = fullName.split(/\s+/).slice(1).join(" ");
+  const firstName = givenName || fallbackFirst.slice(0, 60);
+  const lastName = familyName || fallbackLast.slice(0, 60);
+  let record = db.customers.find(
+    (c) => c.googleSub && c.googleSub === sub || c.email && c.email.trim().toLowerCase() === email
+  );
+  let isNew = false;
+  if (!record) {
+    isNew = true;
+    record = {
+      id: `cust-g-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+      firstName,
+      lastName,
+      phone: "",
+      normalizedPhone: "",
+      email,
+      googleSub: sub,
+      authProvider: "google",
+      passwordHash: hashPassword(crypto.randomBytes(32).toString("hex")),
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      savedDelivery: {
+        deliveryMethod: "nova-poshta",
+        city: "",
+        postalIndex: "",
+        branch: ""
+      }
+    };
+    db.customers.unshift(record);
+  } else {
+    if (!record.googleSub) record.googleSub = sub;
+    if (!record.email) record.email = email;
+    if (!record.firstName && firstName) record.firstName = firstName;
+    if (!record.lastName && lastName) record.lastName = lastName;
+    if (!record.authProvider) record.authProvider = "google";
+  }
+  saveDb(db);
+  if (db.storeSheetScriptUrl && isNew) {
+    pushToStoreSheet(db.storeSheetScriptUrl, {
+      action: "customer_registered",
+      data: {
+        tab: "\u041F\u043E\u043A\u0443\u043F\u0446\u0456",
+        id: record.id,
+        firstName: record.firstName,
+        lastName: record.lastName,
+        email: record.email || "",
+        phone: record.phone || "",
+        authProvider: "google",
+        createdAt: record.createdAt
+      }
+    }).then((res) => {
+      if (res.ok) {
+        const cur = getDb();
+        cur.storeSheetLastPush = (/* @__PURE__ */ new Date()).toISOString();
+        saveDb(cur);
+      }
+    }).catch(() => {
+    });
+  }
+  const token = signToken({ role: "customer", customerId: record.id }, 1e3 * 60 * 60 * 24 * 30);
+  return { ok: true, token, customer: toCustomerProfile(record), isNew };
 }
 function verifyCustomerToken(authHeader) {
   const claims = parseToken(authHeader);
@@ -1623,28 +1929,39 @@ function isSafePhotoValue(raw) {
     return false;
   }
 }
-function resolveWarehousePhoto(rec, warehousePhotos) {
-  const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : "";
-  const idKey = rec.id ? normalizePhotoKey(rec.id) : "";
-  if (skuKey && Object.prototype.hasOwnProperty.call(warehousePhotos, skuKey)) {
-    const val = warehousePhotos[skuKey].trim();
-    return val || void 0;
+function findWarehousePhotoEntry(warehousePhotos, sku, id) {
+  const candidates = [];
+  if (sku) {
+    const trimmed = sku.trim();
+    if (trimmed) {
+      candidates.push(trimmed.toUpperCase(), normalizePhotoKey(trimmed));
+    }
   }
-  if (idKey && Object.prototype.hasOwnProperty.call(warehousePhotos, idKey)) {
-    const val = warehousePhotos[idKey].trim();
-    return val || void 0;
+  if (id) {
+    const trimmed = id.trim();
+    if (trimmed) {
+      candidates.push(trimmed, normalizePhotoKey(trimmed));
+    }
+  }
+  for (const key of candidates) {
+    if (Object.prototype.hasOwnProperty.call(warehousePhotos, key)) {
+      return { found: true, value: (warehousePhotos[key] || "").trim() };
+    }
+  }
+  return { found: false, value: "" };
+}
+function resolveWarehousePhoto(rec, warehousePhotos) {
+  const entry = findWarehousePhotoEntry(warehousePhotos, rec.sku, rec.id);
+  if (entry.found) {
+    return entry.value || void 0;
   }
   return rec.image?.trim() || void 0;
 }
 function applyStoredPhotosToSyncedWarehouse(items, warehousePhotos) {
   return items.map((rec) => {
-    const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : "";
-    const idKey = rec.id ? normalizePhotoKey(rec.id) : "";
-    const hasCustomSku = skuKey && Object.prototype.hasOwnProperty.call(warehousePhotos, skuKey);
-    const hasCustomId = idKey && Object.prototype.hasOwnProperty.call(warehousePhotos, idKey);
-    if (hasCustomSku || hasCustomId) {
-      const val = (hasCustomSku ? warehousePhotos[skuKey] : warehousePhotos[idKey]).trim();
-      return { ...rec, image: val || void 0 };
+    const entry = findWarehousePhotoEntry(warehousePhotos, rec.sku, rec.id);
+    if (entry.found) {
+      return { ...rec, image: entry.value || void 0 };
     }
     return rec;
   });
@@ -1653,11 +1970,8 @@ function getAdminWarehouseItems() {
   const db = getDb();
   return db.warehouseItems.map((rec) => {
     const price = calculateRetailPrice(rec, db.markupPercent);
-    const skuKey = rec.sku ? normalizePhotoKey(rec.sku) : "";
-    const idKey = rec.id ? normalizePhotoKey(rec.id) : "";
-    const hasCustomSku = skuKey && Object.prototype.hasOwnProperty.call(db.warehousePhotos, skuKey);
-    const hasCustomId = idKey && Object.prototype.hasOwnProperty.call(db.warehousePhotos, idKey);
-    const customPhotoUrl = hasCustomSku ? db.warehousePhotos[skuKey].trim() : hasCustomId ? db.warehousePhotos[idKey].trim() : "";
+    const entry = findWarehousePhotoEntry(db.warehousePhotos, rec.sku, rec.id);
+    const customPhotoUrl = entry.found ? entry.value : "";
     const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || "";
     const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
     const discountPercent = rec.discountPercent && rec.discountPercent > 0 ? Math.round(rec.discountPercent) : baseSalePrice && baseSalePrice > price ? Math.round((baseSalePrice - price) / baseSalePrice * 100) : void 0;
@@ -1698,20 +2012,57 @@ function setWarehouseItemPhoto(params) {
     return { ok: false, error: "\u0422\u043E\u0432\u0430\u0440 \u043D\u0435 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u043E \u043D\u0430 \u0441\u043A\u043B\u0430\u0434\u0456 \u0421\u0422\u041E." };
   }
   const nextPhotos = { ...db.warehousePhotos };
-  const targetSkuKey = target.sku ? normalizePhotoKey(target.sku) : "";
-  const targetIdKey = target.id ? normalizePhotoKey(target.id) : "";
-  if (targetSkuKey) nextPhotos[targetSkuKey] = trimmed;
-  if (targetIdKey) nextPhotos[targetIdKey] = trimmed;
+  const targetSkuUpper = target.sku ? target.sku.trim().toUpperCase() : "";
+  const targetSkuLower = target.sku ? normalizePhotoKey(target.sku) : "";
+  const targetIdRaw = target.id ? target.id.trim() : "";
+  const targetIdLower = target.id ? normalizePhotoKey(target.id) : "";
+  if (targetSkuUpper) nextPhotos[targetSkuUpper] = trimmed;
+  if (targetSkuLower && targetSkuLower !== targetSkuUpper) nextPhotos[targetSkuLower] = trimmed;
+  if (targetIdRaw) nextPhotos[targetIdRaw] = trimmed;
+  if (targetIdLower && targetIdLower !== targetIdRaw) nextPhotos[targetIdLower] = trimmed;
   db.warehousePhotos = nextPhotos;
   target.image = trimmed || void 0;
   saveDb(db);
   return { ok: true, items: getAdminWarehouseItems() };
+}
+function getPublicProductPhotos() {
+  const db = getDb();
+  const out = {};
+  for (const [rawKey, rawValue] of Object.entries(db.warehousePhotos)) {
+    const value = (rawValue || "").trim();
+    if (!value) continue;
+    const key = rawKey.trim();
+    if (!key) continue;
+    if (key.startsWith("wh-") || key.startsWith("autonova") || key.startsWith("unique")) {
+      out[key] = value;
+    } else {
+      out[key.toUpperCase()] = value;
+    }
+  }
+  for (const rec of db.warehouseItems) {
+    const resolved = resolveWarehousePhoto(rec, db.warehousePhotos);
+    if (!resolved) continue;
+    if (rec.sku?.trim()) out[rec.sku.trim().toUpperCase()] = resolved;
+    if (rec.id?.trim()) out[rec.id.trim()] = resolved;
+  }
+  return out;
 }
 function getSheetSafeWarehousePhotos() {
   const db = getDb();
   const out = {};
   for (const [key, value] of Object.entries(db.warehousePhotos)) {
     if (value && /^https?:\/\//i.test(value)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+function getSheetSafeProductPhotos() {
+  const publicMap = getPublicProductPhotos();
+  const out = {};
+  for (const [key, value] of Object.entries(publicMap)) {
+    if (!value) continue;
+    if (/^https?:\/\//i.test(value) || value.startsWith("data:image/") && value.length <= 45e3) {
       out[key] = value;
     }
   }
@@ -1745,7 +2096,8 @@ function toPublicProduct(rec, markupPercent) {
     compatibility: rec.compatibility,
     description: rec.description,
     specs: rec.specs,
-    image
+    image,
+    imageUrl: image
   };
 }
 function normalizeSearchToken(s) {
@@ -2051,6 +2403,10 @@ async function createOrder(payload, customer) {
   };
   const custRef = db.customers.find((c) => c.id === customer.id);
   if (custRef) {
+    if (!custRef.phone && phone) {
+      custRef.phone = phone;
+      custRef.normalizedPhone = normalizePhone(phone);
+    }
     custRef.savedDelivery = {
       deliveryMethod,
       city: deliveryMethod === "pickup-cherkasy" ? custRef.savedDelivery.city : finalCity,
@@ -2151,6 +2507,7 @@ function getAdminSettingsResponse(actingAdminId) {
     autotechnicsCsvCount: db.autotechnicsItems.length,
     autotechnicsCsvUpdatedAt: db.autotechnicsCsvUpdatedAt,
     autotechnicsCsvFilename: db.autotechnicsCsvFilename,
+    googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
     storefront: db.storefront,
     currentAdminAccount: {
       id: actor.id,
@@ -2394,13 +2751,17 @@ async function handler(req, res) {
       return;
     }
     if (method === "GET" && pathname === "/api/config") {
+      await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {
+      });
       const db = getDb();
       const { groups, totalInStock } = getActiveWarehouseGroups();
       sendJson(res, 200, {
         storefront: db.storefront,
         categories: CATEGORIES,
         activeGroups: groups,
-        warehouseTotalInStock: totalInStock
+        warehouseTotalInStock: totalInStock,
+        productPhotos: getPublicProductPhotos(),
+        googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim()
       });
       return;
     }
@@ -2491,6 +2852,28 @@ async function handler(req, res) {
         token: result.token,
         customer: result.customer,
         orders: getCustomerOrders(result.customer.id)
+      });
+      return;
+    }
+    if (method === "POST" && pathname === "/api/customer/google") {
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, bodyResult.status, { error: bodyResult.error });
+        return;
+      }
+      const b = bodyResult.data;
+      const result = await loginOrRegisterGoogleCustomer({
+        credential: typeof b.credential === "string" ? b.credential : ""
+      });
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, {
+        token: result.token,
+        customer: result.customer,
+        orders: getCustomerOrders(result.customer.id),
+        isNew: result.isNew
       });
       return;
     }
@@ -2613,6 +2996,8 @@ async function handler(req, res) {
         }
       }
       if (method === "GET" && pathname === "/api/admin/settings") {
+        await syncStoreSettingsFromSheetIfNeeded(true).catch(() => {
+        });
         sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id) });
         return;
       }
@@ -2670,6 +3055,9 @@ async function handler(req, res) {
         } else if (body.clearAutonovaPassword === true) {
           db.autonovaPassword = "";
         }
+        if (typeof body.googleOAuthClientId === "string") {
+          db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
+        }
         if (body.storefront && typeof body.storefront === "object") {
           const sf = body.storefront;
           const logoUrl = typeof sf.logoUrl === "string" ? sf.logoUrl.trim() : db.storefront.logoUrl;
@@ -2696,21 +3084,33 @@ async function handler(req, res) {
           };
         }
         saveDb(db);
+        let sheetSynced = false;
         if (db.storeSheetScriptUrl) {
-          pushToStoreSheet(db.storeSheetScriptUrl, {
-            action: "settings_updated",
-            data: {
-              storeName: db.storefront.storeName,
-              logoUrl: db.storefront.logoUrl.length <= 45e3 ? db.storefront.logoUrl : "",
-              phonePrimary: db.storefront.phonePrimary,
-              email: db.storefront.email,
-              workHours: db.storefront.workHours,
-              markupPercent: db.markupPercent
-            }
-          }).catch(() => {
-          });
+          const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+          const [saveRes] = await Promise.all([
+            saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({ ok: false })),
+            pushToStoreSheet(db.storeSheetScriptUrl, {
+              action: "settings_updated",
+              data: {
+                tab: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+                storeName: db.storefront.storeName,
+                logoUrl: db.storefront.logoUrl.length <= 45e3 ? db.storefront.logoUrl : "",
+                phonePrimary: db.storefront.phonePrimary,
+                email: db.storefront.email,
+                workHours: db.storefront.workHours,
+                markupPercent: db.markupPercent,
+                googleOAuthClientId: (db.googleOAuthClientId || "").trim(),
+                productPhotos: getSheetSafeProductPhotos()
+              }
+            }).catch(() => ({ ok: false }))
+          ]);
+          sheetSynced = saveRes.ok;
+          if (sheetSynced) {
+            db.storeSheetLastPush = (/* @__PURE__ */ new Date()).toISOString();
+            saveDb(db);
+          }
         }
-        sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id) });
+        sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id), sheetSynced });
         return;
       }
       if (method === "POST" && pathname === "/api/admin/test-store-sheet") {
@@ -2785,7 +3185,7 @@ async function handler(req, res) {
         return;
       }
       if (method === "GET" && pathname === "/api/admin/warehouse-items") {
-        sendJson(res, 200, { items: getAdminWarehouseItems() });
+        sendJson(res, 200, { items: getAdminWarehouseItems(), productPhotos: getPublicProductPhotos() });
         return;
       }
       if (method === "PUT" && pathname === "/api/admin/warehouse-photo") {
@@ -2805,21 +3205,29 @@ async function handler(req, res) {
           return;
         }
         const db = getDb();
+        const productPhotos = getPublicProductPhotos();
+        let sheetSynced = false;
         if (db.storeSheetScriptUrl) {
-          pushToStoreSheet(db.storeSheetScriptUrl, {
-            action: "settings_updated",
-            data: {
-              storeName: db.storefront.storeName,
-              phonePrimary: db.storefront.phonePrimary,
-              email: db.storefront.email,
-              workHours: db.storefront.workHours,
-              markupPercent: db.markupPercent,
-              warehousePhotos: getSheetSafeWarehousePhotos()
-            }
-          }).catch(() => {
-          });
+          const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+          const [saveRes] = await Promise.all([
+            saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({ ok: false })),
+            pushToStoreSheet(db.storeSheetScriptUrl, {
+              action: "settings_updated",
+              data: {
+                tab: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+                storeName: db.storefront.storeName,
+                phonePrimary: db.storefront.phonePrimary,
+                email: db.storefront.email,
+                workHours: db.storefront.workHours,
+                markupPercent: db.markupPercent,
+                productPhotos: getSheetSafeProductPhotos(),
+                warehousePhotos: getSheetSafeWarehousePhotos()
+              }
+            }).catch(() => ({ ok: false }))
+          ]);
+          sheetSynced = saveRes.ok;
         }
-        sendJson(res, 200, { items: result.items });
+        sendJson(res, 200, { items: result.items, productPhotos, sheetSynced });
         return;
       }
       if (method === "POST" && pathname === "/api/admin/upload-csv") {

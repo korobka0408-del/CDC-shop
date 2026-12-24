@@ -26,6 +26,7 @@ import {
 } from '../types';
 import type { DynamicCatalogGroup, WarehouseGroupId } from '../utils/dynamicCatalog';
 import { hasForbiddenVinLetters, isValidVinInput, normalizeVinInput } from '../utils/vinClient';
+import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import { CdcMark } from './CdcMark';
 import { ProductVisual } from './ProductVisual';
 import { SearchHistoryDropdown } from './SearchHistoryDropdown';
@@ -33,6 +34,7 @@ import { VinVehicleCard } from './VinVehicleCard';
 
 interface StorefrontViewProps {
   storefront: StorefrontConfig;
+  productPhotos: Record<string, string>;
   isLoadingSettings?: boolean;
   searchQuery: string;
   onSearchQueryChange: (val: string) => void;
@@ -93,6 +95,7 @@ function saveSearchHistory(items: string[]) {
 
 export function StorefrontView({
   storefront,
+  productPhotos,
   isLoadingSettings = false,
   searchQuery,
   onSearchQueryChange,
@@ -817,7 +820,9 @@ export function StorefrontView({
           </div>
         ) : (
           <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {products.map((product) => (
+            {products.map((product) => {
+              const photoSrc = resolveProductPhotoSrc(product, productPhotos);
+              return (
               <article
                 key={product.id}
                 className="bg-white rounded-xl border border-[#E2E6EC] overflow-hidden flex flex-col hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
@@ -825,10 +830,10 @@ export function StorefrontView({
                 <button
                   type="button"
                   onClick={() => onOpenProduct(product)}
-                  className="aspect-[4/3] bg-[#EEF1F5] overflow-hidden text-left cursor-pointer"
+                  className="aspect-[4/3] bg-white border-b border-[#F1F5F9] overflow-hidden text-left cursor-pointer"
                 >
                   <ProductVisual
-                    image={product.image}
+                    image={photoSrc}
                     categoryId={product.categoryId}
                     alt={`${product.brand} ${product.title}`}
                   />
@@ -910,7 +915,8 @@ export function StorefrontView({
                   })()}
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

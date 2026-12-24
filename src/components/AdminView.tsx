@@ -27,6 +27,9 @@ import { AdminWarehousePhotos } from './AdminWarehousePhotos';
 import { compressImageFile } from '../utils/imageCompress';
 
 interface AdminViewProps {
+  productPhotos: Record<string, string>;
+  onProductPhotosUpdated: (next: Record<string, string>) => void;
+  onGoogleOAuthClientIdUpdated: (clientId: string) => void;
   onStorefrontUpdated: (storefront: StorefrontConfig) => void;
   onCatalogMutated: () => void;
 }
@@ -49,7 +52,13 @@ const ORDER_STATUS_CLASSES: Record<OrderStatus, string> = {
   cancelled: 'text-[#4B5563] bg-[#F3F4F6] border-[#D1D5DB]',
 };
 
-export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewProps) {
+export function AdminView({
+  productPhotos,
+  onProductPhotosUpdated,
+  onGoogleOAuthClientIdUpdated,
+  onStorefrontUpdated,
+  onCatalogMutated,
+}: AdminViewProps) {
   // Admin Bearer token kept strictly in React memory (never localStorage/sessionStorage)
   const [token, setToken] = useState<string | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<AdminAccountPublic | null>(null);
@@ -79,6 +88,7 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
   const [autonovaLogin, setAutonovaLogin] = useState('');
   const [autonovaPassword, setAutonovaPassword] = useState('');
   const [autonovaClientId, setAutonovaClientId] = useState('');
+  const [googleOAuthClientId, setGoogleOAuthClientId] = useState('');
   const [storefrontDraft, setStorefrontDraft] = useState<StorefrontConfig | null>(null);
 
   // Isolated self-service admin account editing (current session user only)
@@ -102,25 +112,31 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const readCachedLogoUrl = useCallback((): string => {
+  const readCachedStorefront = useCallback((): Partial<StorefrontConfig> | null => {
     try {
       const raw =
         localStorage.getItem('cdc_shop_settings') ||
         localStorage.getItem('cdc_storefront_v1');
-      if (!raw) return '';
-      const parsed = JSON.parse(raw) as { logoUrl?: unknown; emblemUrl?: unknown } | null;
-      if (!parsed || typeof parsed !== 'object') return '';
-      if (typeof parsed.logoUrl === 'string' && parsed.logoUrl.trim()) {
-        return parsed.logoUrl.trim();
-      }
-      if (typeof parsed.emblemUrl === 'string' && parsed.emblemUrl.trim()) {
-        return parsed.emblemUrl.trim();
-      }
-      return '';
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<StorefrontConfig> | null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      return parsed;
     } catch {
-      return '';
+      return null;
     }
   }, []);
+
+  const readCachedLogoUrl = useCallback((): string => {
+    const parsed = readCachedStorefront() as { logoUrl?: unknown; emblemUrl?: unknown } | null;
+    if (!parsed) return '';
+    if (typeof parsed.logoUrl === 'string' && parsed.logoUrl.trim()) {
+      return parsed.logoUrl.trim();
+    }
+    if (typeof parsed.emblemUrl === 'string' && parsed.emblemUrl.trim()) {
+      return parsed.emblemUrl.trim();
+    }
+    return '';
+  }, [readCachedStorefront]);
 
   const hydrateSettings = useCallback(
     (s: AdminSettingsResponse) => {
@@ -137,12 +153,35 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
       setAutonovaLogin(s.autonovaLogin || '');
       setAutonovaPassword('');
       setAutonovaClientId(s.autonovaClientId || '');
+      const cachedClientId = (() => {
+        try {
+          return (localStorage.getItem('cdc_google_oauth_client_id') || '').trim();
+        } catch {
+          return '';
+        }
+      })();
+      setGoogleOAuthClientId((s.googleOAuthClientId || '').trim() || cachedClientId);
+      const cachedSf = readCachedStorefront();
       const serverLogo = (s.storefront.logoUrl || '').trim();
       const preservedLogo =
         serverLogo || (!logoClearedRef.current ? readCachedLogoUrl() : '');
-      setStorefrontDraft({ ...s.storefront, logoUrl: preservedLogo });
+      const mergedDraft: StorefrontConfig = {
+        ...s.storefront,
+        logoUrl: preservedLogo,
+      };
+      if (cachedSf) {
+        (Object.keys(mergedDraft) as Array<keyof StorefrontConfig>).forEach((key) => {
+          if (key === 'logoUrl') return;
+          const serverVal = typeof s.storefront[key] === 'string' ? s.storefront[key].trim() : '';
+          const cachedVal = typeof cachedSf[key] === 'string' ? (cachedSf[key] as string).trim() : '';
+          if (!serverVal && cachedVal) {
+            mergedDraft[key] = cachedVal;
+          }
+        });
+      }
+      setStorefrontDraft(mergedDraft);
     },
-    [readCachedLogoUrl]
+    [readCachedLogoUrl, readCachedStorefront]
   );
 
   const fetchAdminData = useCallback(
@@ -309,6 +348,7 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
           autonovaLogin,
           autonovaClientId,
           autonovaPassword: autonovaPassword.trim() || undefined,
+          googleOAuthClientId: googleOAuthClientId.trim(),
           storefront: storefrontDraft,
         }),
       });
@@ -323,13 +363,30 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         (!logoClearedRef.current ? (storefrontDraft.logoUrl || '').trim() || readCachedLogoUrl() : '');
       const effectiveStorefront: StorefrontConfig = {
         ...nextSettings.storefront,
+        ...storefrontDraft,
         logoUrl: effectiveLogo,
       };
-      hydrateSettings({ ...nextSettings, storefront: effectiveStorefront });
+      try {
+        localStorage.setItem('cdc_shop_settings', JSON.stringify(effectiveStorefront));
+      } catch {
+        // Ignore storage quota errors
+      }
+      const nextClientId = (googleOAuthClientId.trim() || nextSettings.googleOAuthClientId || '').trim();
+      hydrateSettings({
+        ...nextSettings,
+        googleOAuthClientId: nextClientId,
+        storefront: effectiveStorefront,
+      });
+      onGoogleOAuthClientIdUpdated(nextClientId);
       onStorefrontUpdated(effectiveStorefront);
       logoClearedRef.current = false;
       onCatalogMutated();
-      setFeedback({ type: 'ok', text: 'Налаштування збережено. Вітрина та ціни оновлено.' });
+      setFeedback({
+        type: 'ok',
+        text: data.sheetSynced
+          ? 'Налаштування збережено в браузері та Google Таблиці магазину. Вітрина оновлена.'
+          : 'Налаштування збережено. Вітрина та ціни оновлено (для постійного хмарного збереження перевірте URL Google Apps Script).',
+      });
     } catch {
       setFeedback({ type: 'err', text: 'Помилка зʼєднання при збереженні.' });
     } finally {
@@ -515,10 +572,12 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         return;
       }
       logoClearedRef.current = false;
-      setStorefrontDraft({ ...storefrontDraft, logoUrl: dataUrl });
+      const updatedDraft: StorefrontConfig = { ...storefrontDraft, logoUrl: dataUrl };
+      setStorefrontDraft(updatedDraft);
+      onStorefrontUpdated(updatedDraft);
       setFeedback({
         type: 'ok',
-        text: `Емблему стиснено (${dataUrl.length.toLocaleString('uk-UA')} символів). Натисніть «Зберегти всі налаштування», щоб оновити шапку сайту.`,
+        text: `Емблему стиснено (${dataUrl.length.toLocaleString('uk-UA')} символів) та одразу збережено в браузері. Натисніть «Зберегти всі налаштування», щоб записати її в Google Таблицю.`,
       });
     } catch (err) {
       setFeedback({
@@ -769,6 +828,8 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
         <AdminWarehousePhotos
           token={token}
           refreshSignal={photosRefreshSignal}
+          productPhotos={productPhotos}
+          onProductPhotosUpdated={onProductPhotosUpdated}
           onPhotosChanged={onCatalogMutated}
         />
       ) : activeTab === 'orders' ? (
@@ -1055,6 +1116,29 @@ export function AdminView({ onStorefrontUpdated, onCatalogMutated }: AdminViewPr
                     <span>Синхронізувати склад</span>
                   </button>
                 </div>
+              </div>
+
+              <div className="pt-4 border-t border-[#E5E7EB] space-y-2">
+                <label
+                  htmlFor="google-oauth-client-id"
+                  className="block text-sm font-semibold text-[#111827]"
+                >
+                  Google OAuth Client ID (для входу покупців через Google)
+                </label>
+                <p className="text-xs text-[#5B6472]">
+                  Створіть Web OAuth Client ID у Google Cloud Console та додайте домен сайту в
+                  Authorized JavaScript origins. Після збереження покупці зможуть натискати «Продовжити
+                  через Google» у кошику.
+                </p>
+                <input
+                  id="google-oauth-client-id"
+                  type="text"
+                  value={googleOAuthClientId}
+                  onChange={(e) => setGoogleOAuthClientId(e.target.value)}
+                  placeholder="1234567890-xxxxxxxxxxxx.apps.googleusercontent.com"
+                  autoComplete="off"
+                  className="w-full px-3.5 py-2.5 text-sm font-mono border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
               </div>
             </section>
 

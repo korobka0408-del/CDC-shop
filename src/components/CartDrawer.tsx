@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -28,6 +28,7 @@ import {
   type OrderConfirmation,
   type StorefrontConfig,
 } from '../types';
+import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import {
   getCartShippingEstimate,
   type CartShippingEstimate,
@@ -35,11 +36,100 @@ import {
 } from '../utils/shippingCutoff';
 import { ProductVisual } from './ProductVisual';
 
+interface GoogleCredentialResponse {
+  credential?: string;
+}
+
+interface GoogleAccountsId {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: GoogleCredentialResponse) => void;
+    auto_select?: boolean;
+    cancel_on_tap_outside?: boolean;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      theme?: 'outline' | 'filled_blue' | 'filled_black';
+      size?: 'large' | 'medium' | 'small';
+      type?: 'standard' | 'icon';
+      text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
+      shape?: 'rectangular' | 'pill' | 'circle' | 'square';
+      logo_alignment?: 'left' | 'center';
+      width?: number | string;
+      locale?: string;
+    }
+  ) => void;
+  prompt: (notification?: (n: { isNotDisplayed?: () => boolean; isSkippedMoment?: () => boolean }) => void) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: GoogleAccountsId;
+      };
+    };
+  }
+}
+
+let googleGsiLoadPromise: Promise<void> | null = null;
+function loadGoogleIdentityScript(): Promise<void> {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (googleGsiLoadPromise) return googleGsiLoadPromise;
+  googleGsiLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve());
+      existing.addEventListener('error', () => reject(new Error('gsi_load_error')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      googleGsiLoadPromise = null;
+      reject(new Error('gsi_load_error'));
+    };
+    document.head.appendChild(script);
+  });
+  return googleGsiLoadPromise;
+}
+
+function GoogleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+      />
+    </svg>
+  );
+}
+
 interface CartDrawerProps {
   open: boolean;
   onClose: () => void;
   items: CartItem[];
   storefront: StorefrontConfig;
+  productPhotos: Record<string, string>;
+  googleOAuthClientId: string;
   cutoff: ShippingCutoffInfo;
   activeVin: ActiveVinVehicle | null;
   customer: CustomerProfile | null;
@@ -57,6 +147,8 @@ export function CartDrawer({
   onClose,
   items,
   storefront,
+  productPhotos,
+  googleOAuthClientId,
   cutoff,
   activeVin,
   customer,
@@ -78,6 +170,13 @@ export function CartDrawer({
   const [authPhone, setAuthPhone] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [googleReady, setGoogleReady] = useState(false);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const onCustomerAuthRef = useRef(onCustomerAuthenticated);
+  useEffect(() => {
+    onCustomerAuthRef.current = onCustomerAuthenticated;
+  }, [onCustomerAuthenticated]);
 
   // Checkout fields
   const [customerName, setCustomerName] = useState('');
@@ -111,13 +210,92 @@ export function CartDrawer({
   useEffect(() => {
     if (customer) {
       setCustomerName(`${customer.firstName} ${customer.lastName}`.trim());
-      setCustomerPhone(customer.phone);
+      setCustomerPhone(customer.phone || '');
       setDeliveryMethod(customer.savedDelivery.deliveryMethod || 'nova-poshta');
       setCity(customer.savedDelivery.city || '');
       setPostalIndex(customer.savedDelivery.postalIndex || '');
       setBranch(customer.savedDelivery.branch || '');
     }
   }, [customer]);
+
+  // Load & render Google Identity Services button when auth modal is open and Client ID is set
+  useEffect(() => {
+    const cleanClientId = (googleOAuthClientId || '').trim();
+    if (!open || step !== 'auth' || !cleanClientId) {
+      setGoogleReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    loadGoogleIdentityScript()
+      .then(() => {
+        if (cancelled) return;
+        const gsi = window.google?.accounts?.id;
+        if (!gsi) return;
+
+        gsi.initialize({
+          client_id: cleanClientId,
+          callback: async (response: GoogleCredentialResponse) => {
+            if (!response.credential) {
+              setError('Google не повернув дані авторизації. Спробуйте ще раз.');
+              return;
+            }
+            setError(null);
+            setGoogleSubmitting(true);
+            try {
+              const res = await fetch('/api/customer/google', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ credential: response.credential }),
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                setError(data.error || 'Не вдалося увійти через Google.');
+                return;
+              }
+              const profile = data.customer as CustomerProfile;
+              onCustomerAuthRef.current(
+                data.token as string,
+                profile,
+                (data.orders || []) as CustomerOrderSummary[]
+              );
+              setAuthPassword('');
+              setCustomerName(`${profile.firstName} ${profile.lastName}`.trim());
+              setCustomerPhone(profile.phone || '');
+              setStep('checkout');
+            } catch {
+              setError('Помилка зʼєднання під час входу через Google.');
+            } finally {
+              setGoogleSubmitting(false);
+            }
+          },
+          auto_select: false,
+          cancel_on_tap_outside: true,
+        });
+
+        if (googleBtnRef.current) {
+          googleBtnRef.current.innerHTML = '';
+          gsi.renderButton(googleBtnRef.current, {
+            theme: 'outline',
+            size: 'large',
+            type: 'standard',
+            text: 'continue_with',
+            shape: 'rectangular',
+            logo_alignment: 'left',
+            locale: 'uk',
+            width: Math.min(380, googleBtnRef.current.clientWidth || 340),
+          });
+          setGoogleReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setGoogleReady(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, step, authTab, googleOAuthClientId]);
 
   if (!open) return null;
 
@@ -505,7 +683,59 @@ export function CartDrawer({
                 </button>
               </div>
 
-              <form onSubmit={handleAuthSubmit} className="space-y-3.5">
+              <div className="space-y-2.5">
+                {googleOAuthClientId.trim() ? (
+                  <div className="relative">
+                    <div
+                      ref={googleBtnRef}
+                      className={`w-full flex justify-center min-h-[44px] ${
+                        googleSubmitting ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    />
+                    {!googleReady && (
+                      <button
+                        type="button"
+                        disabled={googleSubmitting}
+                        onClick={() => {
+                          const gsi = window.google?.accounts?.id;
+                          if (gsi) {
+                            gsi.prompt();
+                          } else {
+                            setError('Сервіс входу Google завантажується. Спробуйте за мить.');
+                          }
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 text-sm font-semibold text-[#111827] bg-white hover:bg-[#F8FAFC] border border-[#D1D5DB] rounded-lg transition-colors cursor-pointer min-h-[44px]"
+                      >
+                        <GoogleIcon />
+                        <span>
+                          {googleSubmitting ? 'Вхід через Google...' : 'Продовжити через Google'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setError(
+                        'Вхід через Google ще не налаштований: додайте Google OAuth Client ID в адмін-панелі /admin (розділ «Налаштування та інтеграції»).'
+                      )
+                    }
+                    className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 text-sm font-semibold text-[#111827] bg-white hover:bg-[#F8FAFC] border border-[#D1D5DB] rounded-lg transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <GoogleIcon />
+                    <span>Продовжити через Google</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-3 text-[11px] font-medium text-[#64748B]">
+                  <span className="h-px flex-1 bg-[#E2E6EC]" />
+                  <span>або за номером телефону</span>
+                  <span className="h-px flex-1 bg-[#E2E6EC]" />
+                </div>
+              </div>
+
+              <form onSubmit={handleAuthSubmit} autoComplete="off" className="space-y-3.5">
                 {authTab === 'register' && (
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -514,7 +744,9 @@ export function CartDrawer({
                       </label>
                       <input
                         id="reg-first"
+                        name="customer_first_name"
                         type="text"
+                        autoComplete="given-name"
                         required
                         value={regFirstName}
                         onChange={(e) => setRegFirstName(e.target.value)}
@@ -528,7 +760,9 @@ export function CartDrawer({
                       </label>
                       <input
                         id="reg-last"
+                        name="customer_last_name"
                         type="text"
+                        autoComplete="family-name"
                         required
                         value={regLastName}
                         onChange={(e) => setRegLastName(e.target.value)}
@@ -540,27 +774,31 @@ export function CartDrawer({
                 )}
 
                 <div>
-                  <label htmlFor="auth-phone" className="block text-xs font-medium text-[#374151] mb-1">
+                  <label htmlFor="customer_phone" className="block text-xs font-medium text-[#374151] mb-1">
                     Номер телефону
                   </label>
                   <input
-                    id="auth-phone"
+                    id="customer_phone"
+                    name="customer_phone"
                     type="tel"
+                    autoComplete="tel"
                     required
                     value={authPhone}
                     onChange={(e) => setAuthPhone(e.target.value)}
-                    placeholder="+380 67 000 00 00"
+                    placeholder="+380 (__) ___-__-__"
                     className="w-full px-3 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="auth-pass" className="block text-xs font-medium text-[#374151] mb-1">
+                  <label htmlFor="customer_password" className="block text-xs font-medium text-[#374151] mb-1">
                     Пароль {authTab === 'register' ? '(від 6 символів)' : ''}
                   </label>
                   <input
-                    id="auth-pass"
+                    id="customer_password"
+                    name="customer_password"
                     type="password"
+                    autoComplete="new-password"
                     required
                     minLength={authTab === 'register' ? 6 : 1}
                     value={authPassword}
@@ -578,7 +816,7 @@ export function CartDrawer({
 
                 <button
                   type="submit"
-                  disabled={authSubmitting}
+                  disabled={authSubmitting || googleSubmitting}
                   className="w-full py-3 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg cursor-pointer min-h-[44px]"
                 >
                   {authSubmitting
@@ -603,17 +841,19 @@ export function CartDrawer({
           ) : step === 'checkout' ? (
             <form id="checkout-form" onSubmit={handleOrderSubmit} className="space-y-4">
               {customer && (
-                <div className="p-3 bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-[#111827]">
-                    <User className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                    <span>
-                      {customer.firstName} {customer.lastName} · {customer.phone}
+                <div className="p-3 bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[#111827] min-w-0">
+                    <User className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                    <span className="truncate">
+                      {customer.firstName} {customer.lastName}
+                      {customer.phone ? ` · ${customer.phone}` : ''}
+                      {customer.email ? ` · ${customer.email}` : ''}
                     </span>
                   </span>
                   <button
                     type="button"
                     onClick={onOpenCabinet}
-                    className="text-[#1D4ED8] hover:underline cursor-pointer"
+                    className="text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
                   >
                     Кабінет
                   </button>
@@ -628,6 +868,7 @@ export function CartDrawer({
                   <input
                     id="ck-name"
                     type="text"
+                    autoComplete="name"
                     required
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
@@ -640,8 +881,11 @@ export function CartDrawer({
                   </label>
                   <input
                     id="ck-phone"
+                    name="customer_phone"
                     type="tel"
+                    autoComplete="tel"
                     required
+                    placeholder="+380 (__) ___-__-__"
                     value={customerPhone}
                     onChange={(e) => setCustomerPhone(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
@@ -873,9 +1117,9 @@ export function CartDrawer({
               <ul className="divide-y divide-[#E5E7EB]">
                 {items.map(({ product, quantity }) => (
                   <li key={product.id} className="py-4 first:pt-0 flex gap-3.5">
-                    <div className="w-20 h-16 rounded-lg overflow-hidden bg-[#EEF1F5] border border-[#E2E6EC] shrink-0">
+                    <div className="w-20 h-16 rounded-lg overflow-hidden bg-white border border-[#E2E6EC] shrink-0">
                       <ProductVisual
-                        image={product.image}
+                        image={resolveProductPhotoSrc(product, productPhotos)}
                         categoryId={product.categoryId}
                         alt={product.title}
                       />

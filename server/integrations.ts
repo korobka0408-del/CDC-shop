@@ -376,8 +376,15 @@ export async function syncWarehouseFromAppsScript(scriptUrl: string): Promise<In
 export async function pushToStoreSheet(
   scriptUrl: string,
   payload: {
-    action: 'customer_registered' | 'order_created' | 'settings_updated' | 'admin_account_updated' | 'test_ping';
+    action:
+      | 'customer_registered'
+      | 'order_created'
+      | 'settings_updated'
+      | 'saveSettings'
+      | 'admin_account_updated'
+      | 'test_ping';
     data: Record<string, unknown>;
+    settings?: Record<string, unknown>;
   },
   timeoutMs = 7000
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -410,6 +417,25 @@ export async function pushToStoreSheet(
   }
 }
 
+export async function saveSettingsToStoreSheet(
+  scriptUrl: string,
+  settings: Record<string, unknown>,
+  timeoutMs = 7000
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return pushToStoreSheet(
+    scriptUrl,
+    {
+      action: 'saveSettings',
+      settings,
+      data: {
+        tab: 'Налаштування',
+        ...settings,
+      },
+    },
+    timeoutMs
+  );
+}
+
 export interface SheetAdminAccountRow {
   id?: string;
   adminId?: string;
@@ -418,9 +444,134 @@ export interface SheetAdminAccountRow {
   passwordHash?: string;
 }
 
+export interface SheetStoreData {
+  settings?: Record<string, unknown>;
+  storefront?: Record<string, unknown>;
+  productPhotos?: Record<string, unknown>;
+  warehousePhotos?: Record<string, unknown>;
+  adminAccounts: SheetAdminAccountRow[];
+  markupPercent?: number;
+  googleOAuthClientId?: string;
+}
+
+function parseAdminAccountRows(rawList: unknown): SheetAdminAccountRow[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const accounts: SheetAdminAccountRow[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const id =
+      typeof row.adminId === 'string'
+        ? row.adminId
+        : typeof row.id === 'string'
+          ? row.id
+          : undefined;
+    const login = typeof row.login === 'string' ? row.login.trim() : undefined;
+    const displayName = typeof row.displayName === 'string' ? row.displayName.trim() : undefined;
+    const passwordHash = typeof row.passwordHash === 'string' ? row.passwordHash.trim() : undefined;
+    if (id && login && passwordHash && /^[a-f0-9]{16,64}:[a-f0-9]{64,256}$/i.test(passwordHash)) {
+      accounts.push({ id, adminId: id, login, displayName, passwordHash });
+    }
+  }
+  return accounts;
+}
+
+function asRecord(val: unknown): Record<string, unknown> | undefined {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : undefined;
+}
+
+function parseJsonFieldIfString(val: unknown): Record<string, unknown> | undefined {
+  const rec = asRecord(val);
+  if (rec) return rec;
+  if (typeof val === 'string' && val.trim().startsWith('{')) {
+    try {
+      return asRecord(JSON.parse(val));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads persisted storefront settings, productPhotos, and hashed admin accounts from Google Apps Script (?action=getData).
+ * Fails softly if the script does not expose getData or times out.
+ */
+export async function fetchStoreSheetData(
+  scriptUrl: string,
+  timeoutMs = 4500
+): Promise<{ ok: true; data: SheetStoreData } | { ok: false }> {
+  const check = validateExternalUrl(scriptUrl);
+  if (!check.ok) return { ok: false };
+  const target = new URL(check.url.toString());
+  target.searchParams.set('action', 'getData');
+  try {
+    const payload = await fetchJsonWithTimeout(target.toString(), {}, timeoutMs);
+    const obj = asRecord(payload);
+    if (!obj) return { ok: false };
+    if (obj.success === false && !obj.settings && !obj.data) return { ok: false };
+
+    const nestedData = asRecord(obj.data);
+    const settingsObj =
+      parseJsonFieldIfString(obj.settings) ||
+      parseJsonFieldIfString(nestedData?.settings) ||
+      nestedData ||
+      obj;
+
+    const storefrontObj =
+      parseJsonFieldIfString(settingsObj.storefront) ||
+      parseJsonFieldIfString(obj.storefront);
+    const productPhotosObj =
+      parseJsonFieldIfString(settingsObj.productPhotos) ||
+      parseJsonFieldIfString(obj.productPhotos);
+    const warehousePhotosObj =
+      parseJsonFieldIfString(settingsObj.warehousePhotos) ||
+      parseJsonFieldIfString(obj.warehousePhotos);
+
+    const rawAccounts =
+      settingsObj.adminAccounts ??
+      obj.adminAccounts ??
+      nestedData?.adminAccounts;
+    const adminAccounts = parseAdminAccountRows(rawAccounts);
+
+    const rawMarkup = settingsObj.markupPercent ?? obj.markupPercent;
+    const markupNum =
+      typeof rawMarkup === 'number'
+        ? rawMarkup
+        : typeof rawMarkup === 'string' && rawMarkup.trim() !== ''
+          ? Number(rawMarkup)
+          : undefined;
+    const markupPercent =
+      markupNum !== undefined && Number.isFinite(markupNum) && markupNum >= 0 && markupNum <= 500
+        ? Math.round(markupNum * 10) / 10
+        : undefined;
+
+    const rawClientId = settingsObj.googleOAuthClientId ?? obj.googleOAuthClientId;
+    const googleOAuthClientId =
+      typeof rawClientId === 'string' && rawClientId.trim() ? rawClientId.trim() : undefined;
+
+    return {
+      ok: true,
+      data: {
+        settings: settingsObj,
+        storefront: storefrontObj,
+        productPhotos: productPhotosObj,
+        warehousePhotos: warehousePhotosObj,
+        adminAccounts,
+        markupPercent,
+        googleOAuthClientId,
+      },
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
  * Optionally reads administrator account records (hashed passwords only) from the store's Google Sheet Apps Script URL.
- * Returns ok: false gracefully if the sheet does not expose a GET admin_accounts endpoint or times out.
+ * Tries ?action=get_admin_accounts first, then falls back to ?action=getData.
  */
 export async function fetchAdminAccountsFromStoreSheet(
   scriptUrl: string,
@@ -432,32 +583,27 @@ export async function fetchAdminAccountsFromStoreSheet(
   target.searchParams.set('action', 'get_admin_accounts');
   try {
     const payload = await fetchJsonWithTimeout(target.toString(), {}, timeoutMs);
-    if (!payload || typeof payload !== 'object') return { ok: false };
-    const obj = payload as Record<string, unknown>;
-    const rawList = Array.isArray(obj.adminAccounts)
-      ? obj.adminAccounts
-      : obj.data && typeof obj.data === 'object' && Array.isArray((obj.data as Record<string, unknown>).adminAccounts)
-        ? ((obj.data as Record<string, unknown>).adminAccounts as unknown[])
-        : obj.settings && typeof obj.settings === 'object' && Array.isArray((obj.settings as Record<string, unknown>).adminAccounts)
-          ? ((obj.settings as Record<string, unknown>).adminAccounts as unknown[])
-          : null;
-    if (!rawList || rawList.length === 0) return { ok: false };
-    const accounts: SheetAdminAccountRow[] = [];
-    for (const item of rawList) {
-      if (!item || typeof item !== 'object') continue;
-      const row = item as Record<string, unknown>;
-      const id = typeof row.adminId === 'string' ? row.adminId : typeof row.id === 'string' ? row.id : undefined;
-      const login = typeof row.login === 'string' ? row.login.trim() : undefined;
-      const displayName = typeof row.displayName === 'string' ? row.displayName.trim() : undefined;
-      const passwordHash = typeof row.passwordHash === 'string' ? row.passwordHash.trim() : undefined;
-      if (id && login && passwordHash && /^[a-f0-9]{16,64}:[a-f0-9]{64,256}$/i.test(passwordHash)) {
-        accounts.push({ id, adminId: id, login, displayName, passwordHash });
-      }
+    if (payload && typeof payload === 'object') {
+      const obj = payload as Record<string, unknown>;
+      const rawList = Array.isArray(obj.adminAccounts)
+        ? obj.adminAccounts
+        : obj.data && typeof obj.data === 'object' && Array.isArray((obj.data as Record<string, unknown>).adminAccounts)
+          ? ((obj.data as Record<string, unknown>).adminAccounts as unknown[])
+          : obj.settings && typeof obj.settings === 'object' && Array.isArray((obj.settings as Record<string, unknown>).adminAccounts)
+            ? ((obj.settings as Record<string, unknown>).adminAccounts as unknown[])
+            : null;
+      const accounts = parseAdminAccountRows(rawList);
+      if (accounts.length > 0) return { ok: true, accounts };
     }
-    return accounts.length > 0 ? { ok: true, accounts } : { ok: false };
   } catch {
-    return { ok: false };
+    // Fall through to getData
   }
+
+  const fullData = await fetchStoreSheetData(scriptUrl, timeoutMs);
+  if (fullData.ok && fullData.data.adminAccounts.length > 0) {
+    return { ok: true, accounts: fullData.data.adminAccounts };
+  }
+  return { ok: false };
 }
 
 export async function queryUniqueTradeApi(params: {

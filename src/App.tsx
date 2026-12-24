@@ -21,6 +21,11 @@ import {
 import { getShippingCutoffStatus } from './utils/shippingCutoff';
 import type { DynamicCatalogGroup, WarehouseGroupId } from './utils/dynamicCatalog';
 import {
+  loadCachedProductPhotos,
+  mergeProductPhotos,
+  saveCachedProductPhotos,
+} from './utils/productPhotos';
+import {
   hasForbiddenVinLetters,
   isValidVinInput,
   normalizeVinInput,
@@ -50,6 +55,27 @@ const CART_STORAGE_KEY = 'cdc_cart_v1';
 const ACTIVE_VIN_STORAGE_KEY = 'cdc_active_vin_v1';
 const STOREFRONT_STORAGE_KEY = 'cdc_shop_settings';
 const LEGACY_STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
+const GOOGLE_CLIENT_ID_STORAGE_KEY = 'cdc_google_oauth_client_id';
+
+function loadInitialGoogleClientId(): string {
+  try {
+    return (localStorage.getItem(GOOGLE_CLIENT_ID_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function persistGoogleClientId(clientId: string) {
+  try {
+    if (clientId.trim()) {
+      localStorage.setItem(GOOGLE_CLIENT_ID_STORAGE_KEY, clientId.trim());
+    } else {
+      localStorage.removeItem(GOOGLE_CLIENT_ID_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function readCachedStorefront(): Partial<StorefrontConfig> | null {
   try {
@@ -85,11 +111,27 @@ function loadInitialStorefront(): StorefrontConfig {
   };
 }
 
-function mergeWithCachedLogo(incoming: StorefrontConfig): StorefrontConfig {
-  const incomingLogo = (incoming.logoUrl || '').trim();
-  if (incomingLogo) return { ...incoming, logoUrl: incomingLogo };
-  const cachedLogo = (readCachedStorefront()?.logoUrl || '').trim();
-  return cachedLogo ? { ...incoming, logoUrl: cachedLogo } : { ...incoming, logoUrl: '' };
+function mergeStorefrontPreservingSaved(incoming: StorefrontConfig): StorefrontConfig {
+  const cached = readCachedStorefront();
+  if (!cached) {
+    return { ...incoming, logoUrl: (incoming.logoUrl || '').trim() };
+  }
+  const merged: StorefrontConfig = { ...incoming };
+  const keys = Object.keys(DEFAULT_CONFIG) as Array<keyof StorefrontConfig>;
+  for (const key of keys) {
+    const incomingVal = typeof incoming[key] === 'string' ? incoming[key].trim() : '';
+    const cachedVal = typeof cached[key] === 'string' ? (cached[key] as string).trim() : '';
+    const defaultVal = DEFAULT_CONFIG[key].trim();
+    if (!incomingVal && cachedVal) {
+      merged[key] = cachedVal;
+    } else if (key !== 'logoUrl' && incomingVal === defaultVal && cachedVal && cachedVal !== defaultVal) {
+      // Prevent cold-start default server values from wiping customized settings in localStorage
+      merged[key] = cachedVal;
+    } else {
+      merged[key] = incomingVal || defaultVal;
+    }
+  }
+  return merged;
 }
 
 function persistStorefrontCache(config: StorefrontConfig) {
@@ -126,6 +168,8 @@ function loadInitialActiveVin(): ActiveVinVehicle | null {
 export default function App() {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
   const [storefront, setStorefront] = useState<StorefrontConfig>(loadInitialStorefront);
+  const [productPhotos, setProductPhotos] = useState<Record<string, string>>(loadCachedProductPhotos);
+  const [googleOAuthClientId, setGoogleOAuthClientId] = useState<string>(loadInitialGoogleClientId);
   const [isLoadingSettings, setIsLoadingSettings] = useState(true);
   const [cutoff, setCutoff] = useState(() => getShippingCutoffStatus());
   const [searchQuery, setSearchQuery] = useState('');
@@ -212,9 +256,22 @@ export default function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.storefront) {
-          const merged = mergeWithCachedLogo(data.storefront as StorefrontConfig);
+          const merged = mergeStorefrontPreservingSaved(data.storefront as StorefrontConfig);
           setStorefront(merged);
           persistStorefrontCache(merged);
+        }
+        if (data?.productPhotos && typeof data.productPhotos === 'object') {
+          const mergedPhotos = mergeProductPhotos(
+            loadCachedProductPhotos(),
+            data.productPhotos as Record<string, unknown>
+          );
+          setProductPhotos(mergedPhotos);
+          saveCachedProductPhotos(mergedPhotos);
+        }
+        if (typeof data?.googleOAuthClientId === 'string' && data.googleOAuthClientId.trim()) {
+          const cid = data.googleOAuthClientId.trim();
+          setGoogleOAuthClientId(cid);
+          persistGoogleClientId(cid);
         }
         if (Array.isArray(data?.activeGroups)) {
           setActiveGroups(data.activeGroups as DynamicCatalogGroup[]);
@@ -473,6 +530,15 @@ export default function App() {
 
       {isAdminRoute ? (
         <AdminView
+          productPhotos={productPhotos}
+          onProductPhotosUpdated={(next) => {
+            setProductPhotos(next);
+            saveCachedProductPhotos(next);
+          }}
+          onGoogleOAuthClientIdUpdated={(cid) => {
+            setGoogleOAuthClientId(cid);
+            persistGoogleClientId(cid);
+          }}
           onStorefrontUpdated={(next) => {
             setStorefront(next);
             persistStorefrontCache(next);
@@ -486,6 +552,7 @@ export default function App() {
       ) : (
         <StorefrontView
           storefront={storefront}
+          productPhotos={productPhotos}
           isLoadingSettings={isLoadingSettings}
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
@@ -522,6 +589,7 @@ export default function App() {
 
       <ProductModal
         product={activeProduct}
+        productPhotos={productPhotos}
         onClose={() => setActiveProduct(null)}
         onAddToCart={handleAddToCart}
       />
@@ -531,6 +599,8 @@ export default function App() {
         onClose={() => setCartOpen(false)}
         items={cart}
         storefront={storefront}
+        productPhotos={productPhotos}
+        googleOAuthClientId={googleOAuthClientId}
         cutoff={cutoff}
         activeVin={activeVin}
         customer={customer}

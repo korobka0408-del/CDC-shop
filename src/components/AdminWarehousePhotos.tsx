@@ -1,14 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Image as ImageIcon, Package, Search, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, Check, Image as ImageIcon, Link2, Package, Search, Trash2, Upload } from 'lucide-react';
 import { formatPriceUAH, type AdminWarehouseItem } from '../types';
+import {
+  applyPhotoEntryToMap,
+  isLikelyDirectImageUrl,
+  loadCachedProductPhotos,
+  mergeProductPhotos,
+  normalizePhotoSkuKey,
+  saveCachedProductPhotos,
+} from '../utils/productPhotos';
 
 interface AdminWarehousePhotosProps {
   token: string;
   refreshSignal: number;
+  productPhotos: Record<string, string>;
+  onProductPhotosUpdated: (next: Record<string, string>) => void;
   onPhotosChanged: () => void;
 }
 
-const MAX_DIMENSION = 600;
+const INVALID_IMAGE_URL_WARNING = 'Вставте пряме посилання на зображення (.jpg, .png, .webp)';
+const MAX_DIMENSION = 480;
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
@@ -20,35 +31,68 @@ async function compressImageToDataUrl(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const scale = Math.min(1, MAX_DIMENSION / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    const width = Math.max(1, Math.round((img.naturalWidth || MAX_DIMENSION) * scale));
-    const height = Math.max(1, Math.round((img.naturalHeight || MAX_DIMENSION) * scale));
-
+    const natW = img.naturalWidth || MAX_DIMENSION;
+    const natH = img.naturalHeight || MAX_DIMENSION;
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Браузер не підтримує стиснення зображень.');
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
+    const scaleSteps = [1, 0.8, 0.65, 0.5];
+    const qualitySteps = [0.8, 0.7, 0.58, 0.45];
+    let best = '';
 
-    const webp = canvas.toDataURL('image/webp', 0.82);
-    const jpeg = canvas.toDataURL('image/jpeg', 0.82);
-    const chosen = webp.startsWith('data:image/webp') && webp.length < jpeg.length ? webp : jpeg;
-    if (chosen.length > 800_000) {
-      throw new Error('Зображення занадто велике навіть після стиснення.');
+    for (const stepScale of scaleSteps) {
+      const scale = Math.min(1, MAX_DIMENSION / Math.max(natW, natH)) * stepScale;
+      const width = Math.max(1, Math.round(natW * scale));
+      const height = Math.max(1, Math.round(natH * scale));
+      canvas.width = width;
+      canvas.height = height;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+
+      for (const q of qualitySteps) {
+        const webp = canvas.toDataURL('image/webp', q);
+        const jpeg = canvas.toDataURL('image/jpeg', q);
+        const chosen = webp.startsWith('data:image/webp') && webp.length < jpeg.length ? webp : jpeg;
+        best = chosen;
+        if (chosen.length <= 42_000) {
+          return chosen;
+        }
+      }
     }
-    return chosen;
+
+    if (best.length > 45_000) {
+      throw new Error(
+        'Фото занадто велике для збереження в Google Таблиці. Вставте пряме URL-посилання (.jpg, .png, .webp).'
+      );
+    }
+    return best;
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
 }
 
+function getEffectiveItemPhoto(
+  item: AdminWarehouseItem,
+  productPhotos: Record<string, string>
+): string {
+  const skuUpper = normalizePhotoSkuKey(item.sku);
+  return (
+    (skuUpper && productPhotos[skuUpper]) ||
+    productPhotos[item.id] ||
+    item.effectivePhotoUrl ||
+    item.customPhotoUrl ||
+    item.sourceImageUrl ||
+    ''
+  ).trim();
+}
+
 export function AdminWarehousePhotos({
   token,
   refreshSignal,
+  productPhotos,
+  onProductPhotosUpdated,
   onPhotosChanged,
 }: AdminWarehousePhotosProps) {
   const [items, setItems] = useState<AdminWarehouseItem[]>([]);
@@ -56,7 +100,7 @@ export function AdminWarehousePhotos({
   const [search, setSearch] = useState('');
   const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [failedPreviews, setFailedPreviews] = useState<Record<string, boolean>>({});
+  const [failedPreviewSrc, setFailedPreviewSrc] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -72,28 +116,41 @@ export function AdminWarehousePhotos({
         return;
       }
       const list = (data.items || []) as AdminWarehouseItem[];
+      const mergedPhotos = mergeProductPhotos(
+        loadCachedProductPhotos(),
+        data.productPhotos as Record<string, unknown> | undefined
+      );
+      saveCachedProductPhotos(mergedPhotos);
+      onProductPhotosUpdated(mergedPhotos);
+
       setItems(list);
       setUrlDrafts((prev) => {
         const next: Record<string, string> = { ...prev };
         list.forEach((it) => {
-          const val = it.effectivePhotoUrl;
-          next[it.id] = val.startsWith('data:') ? '' : val;
+          const effective = getEffectiveItemPhoto(it, mergedPhotos);
+          next[it.id] = effective.startsWith('data:') ? '' : effective;
         });
         return next;
       });
-      setFailedPreviews({});
+      setFailedPreviewSrc({});
     } catch {
       setFeedback({ type: 'err', text: 'Помилка зʼєднання при завантаженні складу.' });
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, onProductPhotosUpdated]);
 
   useEffect(() => {
     fetchItems();
   }, [fetchItems, refreshSignal]);
 
   const savePhoto = async (item: AdminWarehouseItem, photoUrl: string, successText: string) => {
+    const cleanUrl = photoUrl.trim();
+    if (cleanUrl && !isLikelyDirectImageUrl(cleanUrl)) {
+      setFeedback({ type: 'err', text: INVALID_IMAGE_URL_WARNING });
+      return;
+    }
+
     setFeedback(null);
     setBusyId(item.id);
     try {
@@ -106,7 +163,7 @@ export function AdminWarehousePhotos({
         body: JSON.stringify({
           id: item.id,
           sku: item.sku,
-          photoUrl,
+          photoUrl: cleanUrl,
         }),
       });
       const data = await res.json();
@@ -114,13 +171,34 @@ export function AdminWarehousePhotos({
         setFeedback({ type: 'err', text: data.error || 'Не вдалося зберегти фото.' });
         return;
       }
-      const updatedList = (data.items || []) as AdminWarehouseItem[];
+
+      // Immediately persist in localStorage['cdc_product_photos'] and React state
+      const baseMap = mergeProductPhotos(
+        loadCachedProductPhotos(),
+        data.productPhotos as Record<string, unknown> | undefined
+      );
+      const nextMap = applyPhotoEntryToMap(baseMap, item.sku, item.id, cleanUrl);
+      saveCachedProductPhotos(nextMap);
+      onProductPhotosUpdated(nextMap);
+
+      const updatedList = ((data.items || items) as AdminWarehouseItem[]).map((it) => {
+        if (it.id !== item.id) return it;
+        return {
+          ...it,
+          customPhotoUrl: cleanUrl,
+          effectivePhotoUrl: cleanUrl,
+        };
+      });
       setItems(updatedList);
       setUrlDrafts((prev) => ({
         ...prev,
-        [item.id]: photoUrl.startsWith('data:') ? '' : photoUrl,
+        [item.id]: cleanUrl.startsWith('data:') ? '' : cleanUrl,
       }));
-      setFailedPreviews((prev) => ({ ...prev, [item.id]: false }));
+      setFailedPreviewSrc((prev) => {
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
       setFeedback({ type: 'ok', text: successText });
       onPhotosChanged();
     } catch {
@@ -163,7 +241,10 @@ export function AdminWarehousePhotos({
     );
   }, [items, search]);
 
-  const withPhotoCount = items.filter((it) => Boolean(it.effectivePhotoUrl)).length;
+  const withPhotoCount = items.filter((it) => {
+    const src = getEffectiveItemPhoto(it, productPhotos);
+    return Boolean(src) && isLikelyDirectImageUrl(src);
+  }).length;
 
   return (
     <div className="mt-6 space-y-5">
@@ -175,8 +256,9 @@ export function AdminWarehousePhotos({
               <span>Фотографії товарів зі Складу СТО</span>
             </h2>
             <p className="text-xs text-[#5B6472] mt-1">
-              Прикріпіть по 1 фотографії до кожного товару (пряме посилання URL або файл з пристрою до 600×600 px).
-              При повторній синхронізації складу всі фото зберігаються.
+              Вставте пряме URL-посилання (<span className="font-mono">https://...</span>) на фото з інтернету
+              (.jpg, .png, .webp) — посилання одразу зберігається у браузері та синхронізується з вкладкою
+              «Налаштування» Google Таблиці.
             </p>
           </div>
           <div className="text-xs font-semibold text-[#334155] bg-[#F8FAFC] border border-[#E2E6EC] rounded-lg px-3 py-2 tabular-nums shrink-0">
@@ -224,62 +306,49 @@ export function AdminWarehousePhotos({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-[#F8FAFC] border-b border-[#E2E6EC] text-xs font-semibold text-[#475569]">
-                  <th className="py-3 px-4 w-20">Фото</th>
                   <th className="py-3 px-4 min-w-[220px]">Товар зі складу</th>
                   <th className="py-3 px-4 text-right whitespace-nowrap">Залишок / Ціна</th>
-                  <th className="py-3 px-4 min-w-[340px]">URL або завантаження файлу</th>
+                  <th className="py-3 px-4 min-w-[440px]">Пряме URL-посилання на фото (https://...) та превʼю</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
                 {filteredItems.map((item) => {
                   const isBusy = busyId === item.id;
-                  const hasPhoto = Boolean(item.effectivePhotoUrl);
-                  const previewFailed = Boolean(failedPreviews[item.id]);
+                  const savedPhoto = getEffectiveItemPhoto(item, productPhotos);
                   const draft = urlDrafts[item.id] ?? '';
-                  const isDataUrl = item.effectivePhotoUrl.startsWith('data:');
+                  const trimmedDraft = draft.trim();
+                  const previewSrc = trimmedDraft || savedPhoto;
+                  const draftHasSyntaxError =
+                    trimmedDraft.length > 0 && !isLikelyDirectImageUrl(trimmedDraft);
+                  const savedHasSyntaxError =
+                    !trimmedDraft && savedPhoto.length > 0 && !isLikelyDirectImageUrl(savedPhoto);
+                  const previewFailed =
+                    Boolean(previewSrc) && failedPreviewSrc[item.id] === previewSrc;
+                  const showInvalidWarning =
+                    draftHasSyntaxError || savedHasSyntaxError || previewFailed;
+                  const canShowImage =
+                    Boolean(previewSrc) && !draftHasSyntaxError && !savedHasSyntaxError && !previewFailed;
+                  const isDataUrl = savedPhoto.startsWith('data:') && !trimmedDraft;
 
                   return (
                     <tr key={item.id} className="align-middle hover:bg-[#F8FAFC]/60">
-                      <td className="py-3 px-4">
-                        <div className="w-16 h-16 rounded-lg border border-[#E2E6EC] bg-[#F1F5F9] overflow-hidden flex items-center justify-center shrink-0">
-                          {hasPhoto && !previewFailed ? (
-                            <img
-                              src={item.effectivePhotoUrl}
-                              alt={item.title}
-                              referrerPolicy="no-referrer"
-                              onError={() =>
-                                setFailedPreviews((prev) => ({ ...prev, [item.id]: true }))
-                              }
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <Package className="w-6 h-6 text-[#CBD5E1]" />
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-4">
+                      <td className="py-3.5 px-4">
                         <p className="font-semibold text-[#111827] leading-snug line-clamp-2">
                           {item.title}
                         </p>
                         <p className="text-xs text-[#64748B] mt-0.5">
                           <span className="font-semibold text-[#334155]">{item.brand}</span>
                           {' · '}
-                          <span className="font-mono">{item.sku}</span>
+                          <span className="font-mono font-semibold text-[#1E3A8A]">{item.sku}</span>
                         </p>
-                        {hasPhoto && previewFailed && (
-                          <p className="text-[11px] font-medium text-[#B91C1C] mt-1">
-                            Посилання не відображається як зображення — замініть URL або завантажте файл.
-                          </p>
-                        )}
-                        {isDataUrl && !previewFailed && (
+                        {isDataUrl && !showInvalidWarning && (
                           <p className="text-[11px] font-medium text-[#15803D] mt-1">
-                            Завантажено з пристрою (стиснуто)
+                            Збережено стиснуте фото з пристрою
                           </p>
                         )}
                       </td>
 
-                      <td className="py-3 px-4 text-right whitespace-nowrap tabular-nums">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
                         <p className="font-bold text-[#111827]">{formatPriceUAH(item.price)}</p>
                         {item.discountPercent && item.discountPercent > 0 && (
                           <p className="text-[11px] font-semibold text-red-600">
@@ -295,68 +364,120 @@ export function AdminWarehousePhotos({
                         </p>
                       </td>
 
-                      <td className="py-3 px-4">
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="url"
-                              value={draft}
-                              onChange={(e) =>
-                                setUrlDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
-                              }
-                              placeholder="https://example.com/photo.jpg"
-                              disabled={isBusy}
-                              className="flex-1 min-w-0 px-3 py-1.5 text-xs border border-[#D1D5DB] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                            />
-                            <button
-                              type="button"
-                              disabled={isBusy || !draft.trim()}
-                              onClick={() =>
-                                savePhoto(
-                                  item,
-                                  draft.trim(),
-                                  `URL-фото для «${item.sku}» збережено.`
-                                )
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer shrink-0"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Зберегти</span>
-                            </button>
-                          </div>
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-start gap-3">
+                          <div className="flex-1 min-w-0 space-y-2">
+                            <label className="block">
+                              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[#334155] mb-1">
+                                <Link2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                                <span>Пряме посилання на фото (https://...)</span>
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="url"
+                                  value={draft}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    setUrlDrafts((prev) => ({ ...prev, [item.id]: nextVal }));
+                                    setFailedPreviewSrc((prev) => {
+                                      if (!prev[item.id]) return prev;
+                                      const copy = { ...prev };
+                                      delete copy[item.id];
+                                      return copy;
+                                    });
+                                  }}
+                                  placeholder="https://example.com/part.jpg"
+                                  disabled={isBusy}
+                                  className={`flex-1 min-w-0 px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 ${
+                                    showInvalidWarning
+                                      ? 'border-[#DC2626] focus:ring-[#DC2626]/30'
+                                      : 'border-[#93C5FD] focus:ring-[#1D4ED8]'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isBusy || !trimmedDraft || draftHasSyntaxError || previewFailed}
+                                  onClick={() =>
+                                    savePhoto(
+                                      item,
+                                      trimmedDraft,
+                                      `Фото для «${item.sku}» збережено та синхронізовано.`
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg whitespace-nowrap cursor-pointer shrink-0 min-h-[38px]"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Зберегти</span>
+                                </button>
+                              </div>
+                            </label>
 
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              ref={(el) => {
-                                fileInputRefs.current[item.id] = el;
-                              }}
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              className="hidden"
-                              onChange={(e) => handleFileChange(item, e)}
-                            />
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => fileInputRefs.current[item.id]?.click()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] disabled:opacity-60 border border-[#E2E6EC] rounded-lg whitespace-nowrap cursor-pointer"
-                            >
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>{isBusy ? 'Обробка...' : 'Завантажити фото з пристрою'}</span>
-                            </button>
+                            {showInvalidWarning && (
+                              <p className="flex items-center gap-1.5 text-[11px] font-medium text-[#B91C1C]">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>{INVALID_IMAGE_URL_WARNING}</span>
+                              </p>
+                            )}
 
-                            {hasPhoto && (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <input
+                                ref={(el) => {
+                                  fileInputRefs.current[item.id] = el;
+                                }}
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                className="hidden"
+                                onChange={(e) => handleFileChange(item, e)}
+                              />
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() =>
-                                  savePhoto(item, '', `Фото для «${item.sku}» видалено.`)
-                                }
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] bg-white hover:bg-[#FEF2F2] border border-[#FECACA] disabled:opacity-60 rounded-lg whitespace-nowrap cursor-pointer"
+                                onClick={() => fileInputRefs.current[item.id]?.click()}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-[#F1F5F9] hover:bg-[#E2E8F0] disabled:opacity-60 border border-[#E2E6EC] rounded-lg whitespace-nowrap cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Видалити</span>
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>{isBusy ? 'Обробка...' : 'Або файл з пристрою'}</span>
                               </button>
+
+                              {savedPhoto && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    savePhoto(item, '', `Фото для «${item.sku}» видалено.`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#B91C1C] bg-white hover:bg-[#FEF2F2] border border-[#FECACA] disabled:opacity-60 rounded-lg whitespace-nowrap cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Видалити</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div
+                            className={`w-20 h-20 rounded-lg border overflow-hidden flex items-center justify-center shrink-0 ${
+                              showInvalidWarning
+                                ? 'border-[#FCA5A5] bg-[#FEF2F2]'
+                                : 'border-[#E2E6EC] bg-white'
+                            }`}
+                            title={previewSrc ? 'Превʼю фото товару' : 'Фото не вказано'}
+                          >
+                            {canShowImage ? (
+                              <img
+                                src={previewSrc}
+                                alt={item.title}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedPreviewSrc((prev) => ({
+                                    ...prev,
+                                    [item.id]: previewSrc,
+                                  }))
+                                }
+                                className="w-full h-full object-contain p-1.5"
+                              />
+                            ) : (
+                              <Package className="w-6 h-6 text-[#CBD5E1]" />
                             )}
                           </div>
                         </div>

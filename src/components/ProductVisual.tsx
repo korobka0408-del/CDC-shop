@@ -60,13 +60,15 @@ export function ProductVisual({
   }
 
   return (
-    <img
-      src={trimmed}
-      alt={alt}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className={`w-full h-full object-cover ${className}`}
-      loading="lazy"
-    />
+    <div className={`w-full h-full bg-white flex items-center justify-center ${className}`}>
+      <img
+        src={trimmed}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-contain p-2"
+        loading="lazy"
+      />
+    </div>
   );
 }

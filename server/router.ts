@@ -9,12 +9,14 @@ import {
 import {
   parseAutotechnicsCsv,
   pushToStoreSheet,
+  saveSettingsToStoreSheet,
   syncWarehouseFromAppsScript,
   validateExternalUrl,
 } from './integrations';
 import {
   applyStoredPhotosToSyncedWarehouse,
   authenticateAdminAsync,
+  buildPersistedSettingsSnapshot,
   createOrder,
   deleteOrder,
   getActiveWarehouseGroups,
@@ -24,13 +26,17 @@ import {
   getCustomerProfilePublic,
   getDb,
   getPublicProductById,
+  getPublicProductPhotos,
+  getSheetSafeProductPhotos,
   getSheetSafeWarehousePhotos,
   getSitemapProductEntries,
   loginCustomer,
+  loginOrRegisterGoogleCustomer,
   registerCustomer,
   saveDb,
   searchCatalog,
   setWarehouseItemPhoto,
+  syncStoreSettingsFromSheetIfNeeded,
   updateAdminAccountCredentials,
   updateCustomerProfile,
   updateOrderStatus,
@@ -183,7 +189,8 @@ export function createApiRouter() {
   });
 
   // Public storefront configuration (never contains secrets, URLs, or admin accounts)
-  router.get('/api/config', (_req, res) => {
+  router.get('/api/config', async (_req, res) => {
+    await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {});
     const db = getDb();
     const { groups, totalInStock } = getActiveWarehouseGroups();
     res.json({
@@ -191,6 +198,8 @@ export function createApiRouter() {
       categories: CATEGORIES,
       activeGroups: groups,
       warehouseTotalInStock: totalInStock,
+      productPhotos: getPublicProductPhotos(),
+      googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
     });
   });
 
@@ -281,6 +290,23 @@ export function createApiRouter() {
       token: result.token,
       customer: result.customer,
       orders: getCustomerOrders(result.customer.id),
+    });
+  });
+
+  router.post('/api/customer/google', async (req, res) => {
+    const body = req.body ?? {};
+    const result = await loginOrRegisterGoogleCustomer({
+      credential: typeof body.credential === 'string' ? body.credential : '',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({
+      token: result.token,
+      customer: result.customer,
+      orders: getCustomerOrders(result.customer.id),
+      isNew: result.isNew,
     });
   });
 
@@ -385,11 +411,12 @@ export function createApiRouter() {
     res.json({ ok: true, deletedId: removed.id, deletedNumber: removed.number });
   });
 
-  router.get('/api/admin/settings', requireAdmin, (req: AdminRequest, res) => {
+  router.get('/api/admin/settings', requireAdmin, async (req: AdminRequest, res) => {
+    await syncStoreSettingsFromSheetIfNeeded(true).catch(() => {});
     res.json({ settings: getAdminSettingsResponse(req.admin!.id) });
   });
 
-  router.put('/api/admin/settings', requireAdmin, (req: AdminRequest, res) => {
+  router.put('/api/admin/settings', requireAdmin, async (req: AdminRequest, res) => {
     const db = getDb();
     const body = req.body ?? {};
 
@@ -482,6 +509,9 @@ export function createApiRouter() {
     } else if (body.clearAutonovaPassword === true) {
       db.autonovaPassword = '';
     }
+    if (typeof body.googleOAuthClientId === 'string') {
+      db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
+    }
 
     if (body.storefront && typeof body.storefront === 'object') {
       const sf = body.storefront as Record<string, unknown>;
@@ -523,21 +553,34 @@ export function createApiRouter() {
 
     saveDb(db);
 
+    let sheetSynced = false;
     if (db.storeSheetScriptUrl) {
-      pushToStoreSheet(db.storeSheetScriptUrl, {
-        action: 'settings_updated',
-        data: {
-          storeName: db.storefront.storeName,
-          logoUrl: db.storefront.logoUrl.length <= 45_000 ? db.storefront.logoUrl : '',
-          phonePrimary: db.storefront.phonePrimary,
-          email: db.storefront.email,
-          workHours: db.storefront.workHours,
-          markupPercent: db.markupPercent,
-        },
-      }).catch(() => {});
+      const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+      const [saveRes] = await Promise.all([
+        saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({ ok: false as const })),
+        pushToStoreSheet(db.storeSheetScriptUrl, {
+          action: 'settings_updated',
+          data: {
+            tab: 'Налаштування',
+            storeName: db.storefront.storeName,
+            logoUrl: db.storefront.logoUrl.length <= 45_000 ? db.storefront.logoUrl : '',
+            phonePrimary: db.storefront.phonePrimary,
+            email: db.storefront.email,
+            workHours: db.storefront.workHours,
+            markupPercent: db.markupPercent,
+            googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
+            productPhotos: getSheetSafeProductPhotos(),
+          },
+        }).catch(() => ({ ok: false as const })),
+      ]);
+      sheetSynced = saveRes.ok;
+      if (sheetSynced) {
+        db.storeSheetLastPush = new Date().toISOString();
+        saveDb(db);
+      }
     }
 
-    res.json({ settings: getAdminSettingsResponse(req.admin!.id) });
+    res.json({ settings: getAdminSettingsResponse(req.admin!.id), sheetSynced });
   });
 
   // Test ping to the store's Google Apps Script Sheet
@@ -608,11 +651,11 @@ export function createApiRouter() {
 
   // Admin: list STO warehouse items with attached photo management fields
   router.get('/api/admin/warehouse-items', requireAdmin, (_req, res) => {
-    res.json({ items: getAdminWarehouseItems() });
+    res.json({ items: getAdminWarehouseItems(), productPhotos: getPublicProductPhotos() });
   });
 
   // Admin: attach, replace, or remove a single photo for an STO warehouse item
-  router.put('/api/admin/warehouse-photo', requireAdmin, (req, res) => {
+  router.put('/api/admin/warehouse-photo', requireAdmin, async (req, res) => {
     const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     const sku = typeof req.body?.sku === 'string' ? req.body.sku.trim() : '';
     const photoUrl = typeof req.body?.photoUrl === 'string' ? req.body.photoUrl : '';
@@ -623,21 +666,30 @@ export function createApiRouter() {
     }
 
     const db = getDb();
+    const productPhotos = getPublicProductPhotos();
+    let sheetSynced = false;
     if (db.storeSheetScriptUrl) {
-      pushToStoreSheet(db.storeSheetScriptUrl, {
-        action: 'settings_updated',
-        data: {
-          storeName: db.storefront.storeName,
-          phonePrimary: db.storefront.phonePrimary,
-          email: db.storefront.email,
-          workHours: db.storefront.workHours,
-          markupPercent: db.markupPercent,
-          warehousePhotos: getSheetSafeWarehousePhotos(),
-        },
-      }).catch(() => {});
+      const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+      const [saveRes] = await Promise.all([
+        saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({ ok: false as const })),
+        pushToStoreSheet(db.storeSheetScriptUrl, {
+          action: 'settings_updated',
+          data: {
+            tab: 'Налаштування',
+            storeName: db.storefront.storeName,
+            phonePrimary: db.storefront.phonePrimary,
+            email: db.storefront.email,
+            workHours: db.storefront.workHours,
+            markupPercent: db.markupPercent,
+            productPhotos: getSheetSafeProductPhotos(),
+            warehousePhotos: getSheetSafeWarehousePhotos(),
+          },
+        }).catch(() => ({ ok: false as const })),
+      ]);
+      sheetSynced = saveRes.ok;
     }
 
-    res.json({ items: result.items });
+    res.json({ items: result.items, productPhotos, sheetSynced });
   });
 
   // Upload Autotechnics CSV price list

@@ -8,12 +8,14 @@ import { WAREHOUSE_GROUP_ORDER, type WarehouseGroupId } from '../../src/utils/dy
 import {
   parseAutotechnicsCsv,
   pushToStoreSheet,
+  saveSettingsToStoreSheet,
   syncWarehouseFromAppsScript,
   validateExternalUrl,
 } from '../integrations';
 import {
   applyStoredPhotosToSyncedWarehouse,
   authenticateAdminAsync,
+  buildPersistedSettingsSnapshot,
   createOrder,
   deleteOrder,
   getActiveWarehouseGroups,
@@ -23,13 +25,17 @@ import {
   getCustomerProfilePublic,
   getDb,
   getPublicProductById,
+  getPublicProductPhotos,
+  getSheetSafeProductPhotos,
   getSheetSafeWarehousePhotos,
   getSitemapProductEntries,
   loginCustomer,
+  loginOrRegisterGoogleCustomer,
   registerCustomer,
   saveDb,
   searchCatalog,
   setWarehouseItemPhoto,
+  syncStoreSettingsFromSheetIfNeeded,
   updateAdminAccountCredentials,
   updateCustomerProfile,
   updateOrderStatus,
@@ -140,6 +146,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
     }
 
     if (method === 'GET' && pathname === '/api/config') {
+      await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {});
       const db = getDb();
       const { groups, totalInStock } = getActiveWarehouseGroups();
       sendJson(res, 200, {
@@ -147,6 +154,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         categories: CATEGORIES,
         activeGroups: groups,
         warehouseTotalInStock: totalInStock,
+        productPhotos: getPublicProductPhotos(),
+        googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
       });
       return;
     }
@@ -263,6 +272,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         token: result.token,
         customer: result.customer,
         orders: getCustomerOrders(result.customer.id),
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/customer/google') {
+      const bodyResult = await readJsonBody(req);
+      if (!bodyResult.ok) {
+        sendJson(res, bodyResult.status, { error: bodyResult.error });
+        return;
+      }
+      const b = bodyResult.data;
+      const result = await loginOrRegisterGoogleCustomer({
+        credential: typeof b.credential === 'string' ? b.credential : '',
+      });
+      if (!result.ok) {
+        sendJson(res, 400, { error: result.error });
+        return;
+      }
+      sendJson(res, 200, {
+        token: result.token,
+        customer: result.customer,
+        orders: getCustomerOrders(result.customer.id),
+        isNew: result.isNew,
       });
       return;
     }
@@ -398,6 +430,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       if (method === 'GET' && pathname === '/api/admin/settings') {
+        await syncStoreSettingsFromSheetIfNeeded(true).catch(() => {});
         sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id) });
         return;
       }
@@ -458,6 +491,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           db.autonovaPassword = body.autonovaPassword.trim();
         } else if (body.clearAutonovaPassword === true) {
           db.autonovaPassword = '';
+        }
+        if (typeof body.googleOAuthClientId === 'string') {
+          db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
         }
 
         if (body.storefront && typeof body.storefront === 'object') {
@@ -524,20 +560,33 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
 
         saveDb(db);
+        let sheetSynced = false;
         if (db.storeSheetScriptUrl) {
-          pushToStoreSheet(db.storeSheetScriptUrl, {
-            action: 'settings_updated',
-            data: {
-              storeName: db.storefront.storeName,
-              logoUrl: db.storefront.logoUrl.length <= 45_000 ? db.storefront.logoUrl : '',
-              phonePrimary: db.storefront.phonePrimary,
-              email: db.storefront.email,
-              workHours: db.storefront.workHours,
-              markupPercent: db.markupPercent,
-            },
-          }).catch(() => {});
+          const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+          const [saveRes] = await Promise.all([
+            saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({ ok: false as const })),
+            pushToStoreSheet(db.storeSheetScriptUrl, {
+              action: 'settings_updated',
+              data: {
+                tab: 'Налаштування',
+                storeName: db.storefront.storeName,
+                logoUrl: db.storefront.logoUrl.length <= 45_000 ? db.storefront.logoUrl : '',
+                phonePrimary: db.storefront.phonePrimary,
+                email: db.storefront.email,
+                workHours: db.storefront.workHours,
+                markupPercent: db.markupPercent,
+                googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
+                productPhotos: getSheetSafeProductPhotos(),
+              },
+            }).catch(() => ({ ok: false as const })),
+          ]);
+          sheetSynced = saveRes.ok;
+          if (sheetSynced) {
+            db.storeSheetLastPush = new Date().toISOString();
+            saveDb(db);
+          }
         }
-        sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id) });
+        sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id), sheetSynced });
         return;
       }
 
@@ -618,7 +667,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       if (method === 'GET' && pathname === '/api/admin/warehouse-items') {
-        sendJson(res, 200, { items: getAdminWarehouseItems() });
+        sendJson(res, 200, { items: getAdminWarehouseItems(), productPhotos: getPublicProductPhotos() });
         return;
       }
 
@@ -639,20 +688,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           return;
         }
         const db = getDb();
+        const productPhotos = getPublicProductPhotos();
+        let sheetSynced = false;
         if (db.storeSheetScriptUrl) {
-          pushToStoreSheet(db.storeSheetScriptUrl, {
-            action: 'settings_updated',
-            data: {
-              storeName: db.storefront.storeName,
-              phonePrimary: db.storefront.phonePrimary,
-              email: db.storefront.email,
-              workHours: db.storefront.workHours,
-              markupPercent: db.markupPercent,
-              warehousePhotos: getSheetSafeWarehousePhotos(),
-            },
-          }).catch(() => {});
+          const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+          const [saveRes] = await Promise.all([
+            saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({ ok: false as const })),
+            pushToStoreSheet(db.storeSheetScriptUrl, {
+              action: 'settings_updated',
+              data: {
+                tab: 'Налаштування',
+                storeName: db.storefront.storeName,
+                phonePrimary: db.storefront.phonePrimary,
+                email: db.storefront.email,
+                workHours: db.storefront.workHours,
+                markupPercent: db.markupPercent,
+                productPhotos: getSheetSafeProductPhotos(),
+                warehousePhotos: getSheetSafeWarehousePhotos(),
+              },
+            }).catch(() => ({ ok: false as const })),
+          ]);
+          sheetSynced = saveRes.ok;
         }
-        sendJson(res, 200, { items: result.items });
+        sendJson(res, 200, { items: result.items, productPhotos, sheetSynced });
         return;
       }
 

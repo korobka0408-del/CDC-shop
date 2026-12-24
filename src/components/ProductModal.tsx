@@ -1,17 +1,20 @@
 import { Check, ShoppingCart, Truck, X } from 'lucide-react';
 import { CATEGORY_MAP, formatPriceUAH, getProductDiscountInfo, type PublicProduct } from '../types';
+import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import { ProductVisual } from './ProductVisual';
 
 interface ProductModalProps {
   product: PublicProduct | null;
+  productPhotos: Record<string, string>;
   onClose: () => void;
   onAddToCart: (product: PublicProduct) => void;
 }
 
-export function ProductModal({ product, onClose, onAddToCart }: ProductModalProps) {
+export function ProductModal({ product, productPhotos, onClose, onAddToCart }: ProductModalProps) {
   if (!product) return null;
 
   const category = CATEGORY_MAP[product.categoryId];
+  const photoSrc = resolveProductPhotoSrc(product, productPhotos);
 
   return (
     <div
@@ -42,9 +45,9 @@ export function ProductModal({ product, onClose, onAddToCart }: ProductModalProp
         </div>
 
         <div className="overflow-y-auto grid grid-cols-1 md:grid-cols-12">
-          <div className="md:col-span-5 bg-[#EEF1F5] aspect-[4/3] md:aspect-auto md:min-h-[320px]">
+          <div className="md:col-span-5 bg-white border-b md:border-b-0 md:border-r border-[#F1F5F9] aspect-[4/3] md:aspect-auto md:min-h-[320px]">
             <ProductVisual
-              image={product.image}
+              image={photoSrc}
               categoryId={product.categoryId}
               alt={`${product.brand} ${product.title}`}
             />
