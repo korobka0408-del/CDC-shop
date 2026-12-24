@@ -397,6 +397,112 @@ function isSafeImageUrl(raw) {
     return false;
   }
 }
+var IMAGE_STRING_KEYS = [
+  "image",
+  "imageUrl",
+  "image_url",
+  "photo",
+  "photoUrl",
+  "picture",
+  "pictureUrl",
+  "img",
+  "imgUrl",
+  "thumbnail",
+  "thumb"
+];
+var IMAGE_ARRAY_KEYS = ["images", "photos", "pictures"];
+var IMAGE_NESTED_OBJECT_KEYS = [
+  "ShortWare",
+  "shortWare",
+  "ware",
+  "detail",
+  "product",
+  "info"
+];
+function extractRawImageString(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    const lower = trimmed.toLowerCase();
+    if (lower === "null" || lower === "undefined" || lower === "none" || trimmed === "-") {
+      return "";
+    }
+    return trimmed;
+  }
+  const obj = asRecord(value);
+  if (obj) {
+    for (const k of ["url", "src", "href", "imageUrl", "image", "photo", "path", "original", "preview", "thumbnail"]) {
+      const candidate = extractRawImageString(obj[k]);
+      if (candidate) return candidate;
+    }
+  }
+  return "";
+}
+function extractImageCandidateFromObject(obj) {
+  if (!obj) return "";
+  for (const key of IMAGE_STRING_KEYS) {
+    const found = extractRawImageString(obj[key]);
+    if (found) return found;
+  }
+  for (const key of IMAGE_ARRAY_KEYS) {
+    const arr = obj[key];
+    if (Array.isArray(arr) && arr.length > 0) {
+      for (const item of arr) {
+        const found = extractRawImageString(item);
+        if (found) return found;
+      }
+    }
+  }
+  return "";
+}
+function normalizeSupplierImageUrl(raw, baseOrigin) {
+  const trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  const cleanOrigin = baseOrigin.replace(/\/+$/, "");
+  let normalized = trimmed;
+  if (normalized.startsWith("//")) {
+    normalized = `https:${normalized}`;
+  } else if (normalized.startsWith("/")) {
+    normalized = `${cleanOrigin}${normalized}`;
+  } else if (/^http:\/\//i.test(normalized)) {
+    normalized = normalized.replace(/^http:\/\//i, "https://");
+  } else if (!/^[a-z][a-z0-9+.-]*:/i.test(normalized)) {
+    if (/\s/.test(normalized) || !normalized.includes("/")) {
+      return void 0;
+    }
+    normalized = `${cleanOrigin}/${normalized.replace(/^\/+/, "")}`;
+  }
+  if (!isSafeImageUrl(normalized)) return void 0;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol === "http:") {
+      parsed.protocol = "https:";
+    }
+    return parsed.protocol === "https:" ? parsed.toString() : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function extractAndNormalizeSupplierImage(sources, baseOrigin) {
+  for (const src of sources) {
+    if (!src) continue;
+    const direct = extractImageCandidateFromObject(src);
+    if (direct) {
+      const normalized = normalizeSupplierImageUrl(direct, baseOrigin);
+      if (normalized) return normalized;
+    }
+    for (const nestedKey of IMAGE_NESTED_OBJECT_KEYS) {
+      const nested = asRecord(src[nestedKey]);
+      if (!nested) continue;
+      const fromNested = extractImageCandidateFromObject(nested);
+      if (fromNested) {
+        const normalized = normalizeSupplierImageUrl(fromNested, baseOrigin);
+        if (normalized) return normalized;
+      }
+    }
+  }
+  return void 0;
+}
 function normalizeRows(payload) {
   if (Array.isArray(payload)) {
     return payload.filter((r) => typeof r === "object" && r !== null);
@@ -953,8 +1059,7 @@ function mapUtrRow(row, idx) {
   const cleanOem = rawOem.toUpperCase().replace(/\s+/g, "");
   const cleanTitle = rawTitle || `${brand} ${cleanSku}`;
   const categoryId = inferCategory(cleanTitle);
-  const rawImage = typeof row.imageUrl === "string" ? row.imageUrl.trim() : typeof row.image === "string" ? row.image.trim() : "";
-  const image = isSafeImageUrl(rawImage) ? rawImage : void 0;
+  const image = extractAndNormalizeSupplierImage([row], UTR_ORIGIN);
   return {
     id: `utr-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-"),
     sku: cleanSku,
@@ -1271,6 +1376,18 @@ function mapAutonovaRow(row, idx, clientDetail) {
   const daysRaw = toNumber(pickField(merged, ["days", "delivery", "\u0442\u0435\u0440\u043C\u0456\u043D", "\u0441\u0442\u0440\u043E\u043A", "leadtime"]));
   const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
   const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 3;
+  const image = extractAndNormalizeSupplierImage(
+    [
+      clientDetail,
+      row,
+      merged,
+      asRecord(row.ShortWare),
+      asRecord(row.shortWare),
+      asRecord(clientDetail?.ShortWare),
+      asRecord(clientDetail?.shortWare)
+    ],
+    "https://api.autonovad.ua"
+  );
   return {
     id: `autonova-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-"),
     sku: cleanSku,
@@ -1289,7 +1406,8 @@ function mapAutonovaRow(row, idx, clientDetail) {
       \u0410\u0440\u0442\u0438\u043A\u0443\u043B: cleanSku,
       OEM: cleanSku,
       \u0412\u0438\u0440\u043E\u0431\u043D\u0438\u043A: brand
-    }
+    },
+    image
   };
 }
 async function queryAutonovaApi(params) {

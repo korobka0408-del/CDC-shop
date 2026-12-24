@@ -141,6 +141,129 @@ function isSafeImageUrl(raw: string): boolean {
   }
 }
 
+const IMAGE_STRING_KEYS = [
+  'image',
+  'imageUrl',
+  'image_url',
+  'photo',
+  'photoUrl',
+  'picture',
+  'pictureUrl',
+  'img',
+  'imgUrl',
+  'thumbnail',
+  'thumb',
+] as const;
+
+const IMAGE_ARRAY_KEYS = ['images', 'photos', 'pictures'] as const;
+
+const IMAGE_NESTED_OBJECT_KEYS = [
+  'ShortWare',
+  'shortWare',
+  'ware',
+  'detail',
+  'product',
+  'info',
+] as const;
+
+function extractRawImageString(value: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const lower = trimmed.toLowerCase();
+    if (lower === 'null' || lower === 'undefined' || lower === 'none' || trimmed === '-') {
+      return '';
+    }
+    return trimmed;
+  }
+  const obj = asRecord(value);
+  if (obj) {
+    for (const k of ['url', 'src', 'href', 'imageUrl', 'image', 'photo', 'path', 'original', 'preview', 'thumbnail']) {
+      const candidate = extractRawImageString(obj[k]);
+      if (candidate) return candidate;
+    }
+  }
+  return '';
+}
+
+function extractImageCandidateFromObject(obj: Record<string, unknown> | undefined): string {
+  if (!obj) return '';
+
+  for (const key of IMAGE_STRING_KEYS) {
+    const found = extractRawImageString(obj[key]);
+    if (found) return found;
+  }
+
+  for (const key of IMAGE_ARRAY_KEYS) {
+    const arr = obj[key];
+    if (Array.isArray(arr) && arr.length > 0) {
+      for (const item of arr) {
+        const found = extractRawImageString(item);
+        if (found) return found;
+      }
+    }
+  }
+
+  return '';
+}
+
+function normalizeSupplierImageUrl(raw: string, baseOrigin: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  const cleanOrigin = baseOrigin.replace(/\/+$/, '');
+  let normalized = trimmed;
+
+  if (normalized.startsWith('//')) {
+    normalized = `https:${normalized}`;
+  } else if (normalized.startsWith('/')) {
+    normalized = `${cleanOrigin}${normalized}`;
+  } else if (/^http:\/\//i.test(normalized)) {
+    normalized = normalized.replace(/^http:\/\//i, 'https://');
+  } else if (!/^[a-z][a-z0-9+.-]*:/i.test(normalized)) {
+    // Handle relative path without leading slash (e.g. "images/123.jpg")
+    if (/\s/.test(normalized) || !normalized.includes('/')) {
+      return undefined;
+    }
+    normalized = `${cleanOrigin}/${normalized.replace(/^\/+/, '')}`;
+  }
+
+  if (!isSafeImageUrl(normalized)) return undefined;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    return parsed.protocol === 'https:' ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractAndNormalizeSupplierImage(
+  sources: Array<Record<string, unknown> | null | undefined>,
+  baseOrigin: string
+): string | undefined {
+  for (const src of sources) {
+    if (!src) continue;
+    const direct = extractImageCandidateFromObject(src);
+    if (direct) {
+      const normalized = normalizeSupplierImageUrl(direct, baseOrigin);
+      if (normalized) return normalized;
+    }
+    for (const nestedKey of IMAGE_NESTED_OBJECT_KEYS) {
+      const nested = asRecord(src[nestedKey]);
+      if (!nested) continue;
+      const fromNested = extractImageCandidateFromObject(nested);
+      if (fromNested) {
+        const normalized = normalizeSupplierImageUrl(fromNested, baseOrigin);
+        if (normalized) return normalized;
+      }
+    }
+  }
+  return undefined;
+}
+
 function normalizeRows(payload: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(payload)) {
     return payload.filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null);
@@ -952,13 +1075,7 @@ function mapUtrRow(row: Record<string, unknown>, idx: number): InventoryRecord |
   const cleanOem = rawOem.toUpperCase().replace(/\s+/g, '');
   const cleanTitle = rawTitle || `${brand} ${cleanSku}`;
   const categoryId = inferCategory(cleanTitle);
-  const rawImage =
-    typeof row.imageUrl === 'string'
-      ? row.imageUrl.trim()
-      : typeof row.image === 'string'
-        ? row.image.trim()
-        : '';
-  const image = isSafeImageUrl(rawImage) ? rawImage : undefined;
+  const image = extractAndNormalizeSupplierImage([row], UTR_ORIGIN);
 
   return {
     id: `utr-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
@@ -1393,6 +1510,19 @@ function mapAutonovaRow(
   const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
   const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 3;
 
+  const image = extractAndNormalizeSupplierImage(
+    [
+      clientDetail,
+      row,
+      merged,
+      asRecord(row.ShortWare),
+      asRecord(row.shortWare),
+      asRecord(clientDetail?.ShortWare),
+      asRecord(clientDetail?.shortWare),
+    ],
+    'https://api.autonovad.ua'
+  );
+
   return {
     id: `autonova-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
     sku: cleanSku,
@@ -1412,6 +1542,7 @@ function mapAutonovaRow(
       OEM: cleanSku,
       Виробник: brand,
     },
+    image,
   };
 }
 
