@@ -167,6 +167,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       let rawQuery = '';
       let rawCat = 'all';
       let rawGroup = 'all';
+      let rawMake = '';
+      let rawModel = '';
 
       if (method === 'POST') {
         const bodyResult = await readJsonBody(req);
@@ -183,6 +185,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           '';
         rawCat = typeof b.category === 'string' ? b.category : 'all';
         rawGroup = typeof b.group === 'string' ? b.group : 'all';
+        rawMake =
+          (typeof b.make === 'string' && b.make) ||
+          (typeof b.vehicleMake === 'string' && b.vehicleMake) ||
+          '';
+        rawModel =
+          (typeof b.model === 'string' && b.model) ||
+          (typeof b.vehicleModel === 'string' && b.vehicleModel) ||
+          '';
       } else {
         rawQuery =
           getQueryString(req, url, 'q') ||
@@ -192,6 +202,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           '';
         rawCat = getQueryString(req, url, 'category') || 'all';
         rawGroup = getQueryString(req, url, 'group') || 'all';
+        rawMake =
+          getQueryString(req, url, 'make') ||
+          getQueryString(req, url, 'vehicleMake') ||
+          '';
+        rawModel =
+          getQueryString(req, url, 'model') ||
+          getQueryString(req, url, 'vehicleModel') ||
+          '';
       }
 
       const q = rawQuery.slice(0, 120);
@@ -205,7 +223,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           ? (rawGroup as WarehouseGroupId)
           : 'all';
 
-      const result = await searchCatalog({ query: q, categoryId: validCat, group: validGroup });
+      const result = await searchCatalog({
+        query: q,
+        categoryId: validCat,
+        group: validGroup,
+        vehicleMake: rawMake.slice(0, 60),
+        vehicleModel: rawModel.slice(0, 60),
+      });
       sendJson(res, 200, { success: true, ...result });
       return;
     }

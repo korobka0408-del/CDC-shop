@@ -240,8 +240,30 @@ export function createApiRouter() {
         rawGroup !== 'all' && WAREHOUSE_GROUP_ORDER.includes(rawGroup as WarehouseGroupId)
           ? (rawGroup as WarehouseGroupId)
           : 'all';
+      const rawMake =
+        req.method === 'POST'
+          ? (typeof b.make === 'string' && b.make) ||
+            (typeof b.vehicleMake === 'string' && b.vehicleMake) ||
+            ''
+          : (typeof req.query.make === 'string' && req.query.make) ||
+            (typeof req.query.vehicleMake === 'string' && req.query.vehicleMake) ||
+            '';
+      const rawModel =
+        req.method === 'POST'
+          ? (typeof b.model === 'string' && b.model) ||
+            (typeof b.vehicleModel === 'string' && b.vehicleModel) ||
+            ''
+          : (typeof req.query.model === 'string' && req.query.model) ||
+            (typeof req.query.vehicleModel === 'string' && req.query.vehicleModel) ||
+            '';
 
-      const result = await searchCatalog({ query: q, categoryId: validCat, group: validGroup });
+      const result = await searchCatalog({
+        query: q,
+        categoryId: validCat,
+        group: validGroup,
+        vehicleMake: rawMake.slice(0, 60),
+        vehicleModel: rawModel.slice(0, 60),
+      });
       res.json(result);
     } catch {
       res.status(500).json({ error: 'Тимчасова помилка пошуку. Спробуйте ще раз.' });

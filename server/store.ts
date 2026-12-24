@@ -41,6 +41,12 @@ import {
 } from './integrations';
 import { decodeVin, decodeVinAsync, isLikelyVin, normalizeVin } from './vin';
 import {
+  expandWordStems,
+  normalizeSearchToken,
+  prepareCatalogSearch,
+  type PreparedCatalogSearch,
+} from './searchQuery';
+import {
   WAREHOUSE_GROUP_ORDER,
   buildDynamicCatalogGroups,
   classifyWarehouseItemGroup,
@@ -1310,37 +1316,6 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
   };
 }
 
-function normalizeSearchToken(s: string): string {
-  return s.toLowerCase().replace(/[\s\-_.\/]+/g, '');
-}
-
-const QUERY_SYNONYMS: Record<string, string[]> = {
-  'ізоляційна': ['ізолента', 'ізоляційн', 'термоусадка', 'гофра'],
-  'стрічка': ['ізолента', 'стрічк'],
-  'автолампа': ['лампа', 'автоламп', 'lamp', 'bulb', 'h7', 'h4', 'w5w'],
-  'led-лампи': ['led', 'світлодіод'],
-  '3d-деталь': ['3d', 'друк', 'кліпс', 'кріплен'],
-  'кліпса': ['кліпс', 'пістон'],
-  'фільтр': ['фільтр', 'filter'],
-  'масляний': ['маслян', 'оливн', 'oil'],
-  'повітряний': ['повітрян', 'air'],
-  'свічка': ['свічк', 'spark'],
-  'котушка': ['котушк', 'ignition', 'coil'],
-  'ремінь': ['ремін', 'ремен', 'belt'],
-  'помпа': ['помп', 'насос'],
-  'амортизатор': ['амортизатор', 'стійк'],
-  'важіль': ['важіл', 'важел', 'ричаг'],
-  'підшипник': ['підшипник', 'ступиц'],
-  'тяга': ['тяг', 'наконечник'],
-  'колодки': ['колодк', 'колодки'],
-  'гальмівні': ['гальмівн', 'тормозн'],
-  'гальмівний': ['гальмівн', 'тормозн'],
-  'супорт': ['супорт', 'суппорт'],
-  'роз\'єм': ['роз\'єм', 'разъем', 'розєм', 'клем', 'коннектор'],
-  'обігрівач': ['обігрівач', 'отопител', 'пічк', 'актуатор', 'заслонк'],
-  'дзеркало': ['дзеркал', 'шестерн'],
-};
-
 const CATEGORY_SUPPLIER_SEED: Record<CategoryId, string> = {
   'engine-service': 'фільтр',
   'suspension-steering': 'амортизатор',
@@ -1350,53 +1325,67 @@ const CATEGORY_SUPPLIER_SEED: Record<CategoryId, string> = {
   'oils-chemicals-batteries': 'олива',
 };
 
-function expandQueryWordVariants(word: string): string[] {
-  const variants = new Set<string>([word]);
-  if (QUERY_SYNONYMS[word]) {
-    QUERY_SYNONYMS[word].forEach((s) => variants.add(s));
-  }
-  // Handle basic Ukrainian singular/plural/gender endings (internal matching only)
-  const stripped = word.replace(/(ами|ями|ого|ої|ими|іми|ний|ній|на|не|ні|а|и|і|о|у|е|ю|я|ь)$/u, '');
-  if (stripped.length >= 4) {
-    variants.add(stripped);
-  }
-  return Array.from(variants);
+function matchesWordStem(combinedLower: string, word: string): boolean {
+  return expandWordStems(word).some((v) => combinedLower.includes(v));
 }
 
-function matchesQuery(rec: InventoryRecord, q: string, brandHints: string[]): boolean {
-  const trimmed = q.trim().toLowerCase();
-  if (!trimmed) return true;
-  const normQ = normalizeSearchToken(trimmed);
+function matchesPreparedQuery(
+  rec: InventoryRecord,
+  prepared: PreparedCatalogSearch,
+  brandHints: string[]
+): boolean {
   const fields = [rec.sku, rec.oem, rec.brand, rec.title, rec.description, ...rec.compatibility];
   const combinedLower = fields.join(' ').toLowerCase();
-  if (combinedLower.includes(trimmed)) return true;
 
-  const normSku = normalizeSearchToken(rec.sku);
-  const normOem = normalizeSearchToken(rec.oem);
-  if (normQ.length >= 3 && (normSku.includes(normQ) || normOem.includes(normQ))) {
-    return true;
+  // Direct OEM article search: strict SKU/OEM/substring match, ignore vehicle make/model completely
+  if (prepared.isOemArticle) {
+    const normArt = normalizeSearchToken(prepared.pureArticle);
+    const normSku = normalizeSearchToken(rec.sku);
+    const normOem = normalizeSearchToken(rec.oem);
+    if (normArt.length >= 3 && (normSku.includes(normArt) || normOem.includes(normArt))) {
+      return true;
+    }
+    return combinedLower.includes(prepared.pureArticle.toLowerCase());
   }
 
-  // Handle hyphenated queries like "LED-лампи" or "3D-деталь"
-  const rawWords = trimmed.split(/\s+/).filter((w) => w.length >= 2);
-  if (rawWords.length > 0) {
-    const allMatch = rawWords.every((w) =>
-      expandQueryWordVariants(w).some((v) => combinedLower.includes(v))
-    );
-    if (allMatch) return true;
-  }
-
-  if (brandHints.length > 0) {
+  // Fallback for pure VIN brand-hint browsing
+  if (prepared.partKeywords.length === 0 && brandHints.length > 0) {
     return brandHints.some((b) => combinedLower.includes(b.toLowerCase()));
   }
-  return false;
+
+  // Check core part keyword stems in ANY word order
+  const normPart = normalizeSearchToken(prepared.cleanedPartQuery);
+  const normSku = normalizeSearchToken(rec.sku);
+  const normOem = normalizeSearchToken(rec.oem);
+  const partSkuHit =
+    normPart.length >= 3 && (normSku.includes(normPart) || normOem.includes(normPart));
+
+  const allPartKeywordsMatch =
+    prepared.partKeywords.length === 0 ||
+    partSkuHit ||
+    prepared.partKeywords.every((w) => matchesWordStem(combinedLower, w));
+
+  if (!allPartKeywordsMatch) {
+    return false;
+  }
+
+  // When a vehicle (Make / Model) is selected, match ANY vehicle token (e.g. "nissan" OR "leaf") in any word order
+  if (prepared.vehicleKeywords.length > 0) {
+    return prepared.vehicleKeywords.some((vt) => combinedLower.includes(vt.toLowerCase()));
+  }
+
+  return true;
 }
 
 function dedupeKey(rec: InventoryRecord): string {
   return `${normalizeSearchToken(rec.oem)}|${normalizeSearchToken(rec.sku)}`;
 }
 
-async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
+async function getSupplierPool(params: {
+  query: string;
+  candidateQueries?: string[];
+  isOemArticle?: boolean;
+}): Promise<InventoryRecord[]> {
   const db = getDb();
   const pool: InventoryRecord[] = [];
 
@@ -1404,19 +1393,27 @@ async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
     pool.push(...db.autotechnicsItems.filter((r) => r.stock > 0 && r.wholesalePrice > 0));
   }
 
+  const candidateQueries =
+    params.candidateQueries && params.candidateQueries.length > 0
+      ? params.candidateQueries
+      : [params.query];
+  const primaryQuery = (candidateQueries[0] || params.query || '').trim();
+
   const liveRequests: Array<Promise<InventoryRecord[]>> = [];
-  if (query.trim().length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiKey) {
+  if (primaryQuery.length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiKey) {
     liveRequests.push(
       queryUniqueTradeApi({
         apiUrl: db.uniqueTradeApiUrl || UTR_BASE,
         login: db.uniqueTradeLogin,
         apiKey: db.uniqueTradeApiKey,
         mode: db.uniqueTradeMode,
-        query,
+        query: primaryQuery,
+        candidateQueries,
+        isOemArticle: params.isOemArticle,
       }).catch(() => [])
     );
   }
-  if (query.trim().length >= 3 && db.autonovaLogin && db.autonovaPassword) {
+  if (primaryQuery.length >= 3 && db.autonovaLogin && db.autonovaPassword) {
     liveRequests.push(
       queryAutonovaApi({
         authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
@@ -1424,7 +1421,9 @@ async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
         login: db.autonovaLogin,
         password: db.autonovaPassword,
         clientId: db.autonovaClientId,
-        query,
+        query: primaryQuery,
+        candidateQueries,
+        isOemArticle: params.isOemArticle,
       }).catch(() => [])
     );
   }
@@ -1458,6 +1457,8 @@ export async function searchCatalog(options: {
   query?: string;
   categoryId?: CategoryId | 'all';
   group?: WarehouseGroupId | 'all';
+  vehicleMake?: string;
+  vehicleModel?: string;
 }): Promise<{
   items: PublicProduct[];
   vinInfo: ReturnType<typeof decodeVin> | null;
@@ -1473,7 +1474,6 @@ export async function searchCatalog(options: {
       : null;
 
   let vinInfo: ReturnType<typeof decodeVin> | null = null;
-  let effectiveQuery = query;
   let brandHints: string[] = [];
   const isPureVinQuery = Boolean(query && isLikelyVin(query));
 
@@ -1481,18 +1481,28 @@ export async function searchCatalog(options: {
     vinInfo = await decodeVinAsync(query);
     if (vinInfo.valid && vinInfo.brandsMatched.length > 0) {
       brandHints = vinInfo.brandsMatched;
-      effectiveQuery = vinInfo.brandsMatched[0];
-    } else {
-      effectiveQuery = '';
     }
   }
+
+  // Clean query and detect pure OEM articles (never attach make/model to OEM article searches)
+  const prepared = prepareCatalogSearch({
+    query: isPureVinQuery ? '' : query,
+    vehicleMake: isPureVinQuery ? '' : options.vehicleMake,
+    vehicleModel: isPureVinQuery ? '' : options.vehicleModel,
+  });
 
   const matchesFilter = (rec: InventoryRecord) => {
     if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) return false;
     if (categoryId && rec.categoryId !== categoryId) return false;
     if (!query) return true;
-    if (isPureVinQuery && brandHints.length === 0) return true;
-    return matchesQuery(rec, isPureVinQuery ? effectiveQuery : query, brandHints);
+    if (isPureVinQuery) {
+      if (brandHints.length === 0) return true;
+      const combined = [rec.sku, rec.oem, rec.brand, rec.title, rec.description, ...rec.compatibility]
+        .join(' ')
+        .toLowerCase();
+      return brandHints.some((b) => combined.includes(b.toLowerCase()));
+    }
+    return matchesPreparedQuery(rec, prepared, brandHints);
   };
 
   let warehouseMatches = db.warehouseItems.filter(
@@ -1523,24 +1533,30 @@ export async function searchCatalog(options: {
   const usedIds = new Set(warehouseMatches.map((r) => r.id));
 
   // When browsing a category with no text query, pull supplier offers using a clean category seed keyword
-  const supplierSearchQuery = query || (categoryId ? CATEGORY_SUPPLIER_SEED[categoryId] : '');
-  const normalizedSupplierQuery =
-    supplierSearchQuery.toLowerCase() === 'led-лампи'
-      ? 'LED'
-      : supplierSearchQuery.toLowerCase() === '3d-деталь'
-        ? '3D'
-        : supplierSearchQuery;
+  const seedQuery = categoryId ? CATEGORY_SUPPLIER_SEED[categoryId] : '';
+  const supplierCandidates =
+    prepared.supplierQueries.length > 0
+      ? prepared.supplierQueries
+      : seedQuery
+        ? [seedQuery]
+        : [];
+  const primarySupplierQuery = supplierCandidates[0] || '';
 
   // Ensure cold-start serverless instances hydrate supplier settings & markup from the store Google Sheet
   await syncStoreSettingsFromSheetIfNeeded().catch(() => {});
 
-  const supplierPool = await getSupplierPool(normalizedSupplierQuery);
+  const supplierPool = await getSupplierPool({
+    query: primarySupplierQuery,
+    candidateQueries: supplierCandidates,
+    isOemArticle: prepared.isOemArticle,
+  });
   const supplierByKey = new Map<string, InventoryRecord>();
 
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
-    const isDirectUtrMatch = Boolean(query) && rec.id.startsWith('utr-');
-    if (isDirectUtrMatch) {
+    const isDirectLiveMatch =
+      Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
+    if (isDirectLiveMatch) {
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
     } else if (!matchesFilter(rec)) {

@@ -296,6 +296,495 @@ function buildDynamicCatalogGroups(items) {
 
 // server/integrations.ts
 import net from "node:net";
+
+// server/searchQuery.ts
+var CYRILLIC_RE = /[а-яіїєґёыэъ]/i;
+var DIGIT_RE = /\d/;
+var ASCII_ARTICLE_RE = /^[A-Za-z0-9][A-Za-z0-9\-_./\s]*$/;
+var FILLER_WORDS = /* @__PURE__ */ new Set([
+  // Ukrainian / Russian / English prepositions & conjunctions
+  "\u0434\u043B\u044F",
+  "\u043D\u0430",
+  "\u0434\u043E",
+  "\u043F\u0456\u0434",
+  "\u043F\u043E\u0434",
+  "\u0432\u0456\u0434",
+  "\u043E\u0442",
+  "\u043F\u0440\u043E",
+  "\u043F\u0440\u0438",
+  "\u0431\u0435\u0437",
+  "\u0431\u0456\u043B\u044F",
+  "\u0447\u0435\u0440\u0435\u0437",
+  "\u0430\u0431\u043E",
+  "\u0438\u043B\u0438",
+  "\u0442\u0430",
+  "\u0456",
+  "\u0439",
+  "\u0438",
+  "\u0432",
+  "\u0443",
+  "\u0437",
+  "\u0456\u0437",
+  "\u0437\u0456",
+  "\u0441",
+  "\u0441\u043E",
+  "\u043F\u043E",
+  "\u0437\u0430",
+  "\u043A",
+  "\u043A\u043E",
+  "for",
+  "of",
+  "to",
+  "in",
+  "with",
+  "and",
+  "or",
+  "by",
+  "on",
+  "from",
+  // Generic shopping filler words
+  "\u0430\u0432\u0442\u043E",
+  "\u0430\u0432\u0442\u043E\u043C\u043E\u0431\u0456\u043B\u044C",
+  "\u0430\u0432\u0442\u043E\u043C\u043E\u0431\u0456\u043B\u044F",
+  "\u0430\u0432\u0442\u043E\u043C\u043E\u0431\u0438\u043B\u044C",
+  "\u0430\u0432\u0442\u043E\u043C\u043E\u0431\u0438\u043B\u044F",
+  "\u043C\u0430\u0448\u0438\u043D\u0430",
+  "\u043C\u0430\u0448\u0438\u043D\u0438",
+  "\u043C\u0430\u0448\u0438\u043D\u0443",
+  "\u043A\u0443\u043F\u0438\u0442\u0438",
+  "\u043A\u0443\u043F\u0438\u0442\u044C",
+  "\u0446\u0456\u043D\u0430",
+  "\u0446\u0435\u043D\u0430",
+  "\u0434\u0435\u0442\u0430\u043B\u044C",
+  "\u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\u043D\u0430",
+  "\u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\u043D\u0438",
+  "\u0437\u0430\u043F\u0447\u0430\u0441\u0442\u044C",
+  "\u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438",
+  "\u043F\u0456\u0434\u0431\u0456\u0440",
+  "\u043F\u043E\u0434\u0431\u043E\u0440",
+  "\u043E\u0440\u0438\u0433\u0456\u043D\u0430\u043B",
+  "\u043E\u0440\u0438\u0433\u0438\u043D\u0430\u043B",
+  "\u0430\u043D\u0430\u043B\u043E\u0433",
+  "\u043D\u043E\u0432\u0438\u0439",
+  "\u043D\u043E\u0432\u044B\u0439",
+  "\u043D\u043E\u0432\u0430",
+  "\u043D\u043E\u0432\u0430\u044F",
+  "\u043D\u043E\u0432\u0456",
+  "\u043D\u043E\u0432\u044B\u0435",
+  "\u0448\u0442",
+  "\u043A\u043E\u043C\u043F\u043B",
+  "\u043A-\u0442"
+]);
+var FUEL_NOISE_WORDS = /* @__PURE__ */ new Set([
+  "\u0435\u043B\u0435\u043A\u0442\u0440\u043E",
+  "\u044D\u043B\u0435\u043A\u0442\u0440\u043E",
+  "electric",
+  "ev",
+  "\u0433\u0456\u0431\u0440\u0438\u0434",
+  "\u0433\u0438\u0431\u0440\u0438\u0434",
+  "hybrid",
+  "\u0431\u0435\u043D\u0437\u0438\u043D",
+  "gasoline",
+  "petrol",
+  "\u0434\u0438\u0437\u0435\u043B\u044C",
+  "diesel",
+  "\u0433\u0430\u0437",
+  "lpg",
+  "cng",
+  "\u0440\u0435\u0441\u0442\u0430\u0439\u043B\u0456\u043D\u0433",
+  "\u0440\u0435\u0441\u0442\u0430\u0439\u043B\u0438\u043D\u0433",
+  "\u0434\u043E\u0440\u0435\u0441\u0442\u0430\u0439\u043B\u0456\u043D\u0433",
+  "\u0434\u043E\u0440\u0435\u0441\u0442\u0430\u0439\u043B\u0438\u043D\u0433",
+  "\u0443\u043D\u0456\u0432\u0435\u0440\u0441\u0430\u043B",
+  "\u0441\u0435\u0434\u0430\u043D",
+  "\u0445\u0435\u0442\u0447\u0431\u0435\u043A",
+  "\u043A\u0440\u043E\u0441\u043E\u0432\u0435\u0440",
+  "suv"
+]);
+var CORE_PART_NOUN_ROOTS = [
+  "\u0444\u0456\u043B\u044C\u0442\u0440",
+  "\u0444\u0438\u043B\u044C\u0442\u0440",
+  "filter",
+  "\u043A\u043E\u043B\u043E\u0434\u043A",
+  "\u0434\u0438\u0441\u043A",
+  "\u0430\u043C\u043E\u0440\u0442\u0438\u0437\u0430\u0442\u043E\u0440",
+  "\u0441\u0442\u0456\u0439\u043A",
+  "\u0441\u0442\u043E\u0439\u043A",
+  "\u0432\u0430\u0436\u0456\u043B",
+  "\u0432\u0430\u0436\u0435\u043B",
+  "\u0440\u0438\u0447\u0430\u0433",
+  "\u0440\u044B\u0447\u0430\u0433",
+  "\u043F\u0456\u0434\u0448\u0438\u043F\u043D\u0438\u043A",
+  "\u043F\u043E\u0434\u0448\u0438\u043F\u043D\u0438\u043A",
+  "\u0441\u0442\u0443\u043F\u0438\u0446",
+  "\u043D\u0430\u043A\u0456\u043D\u0435\u0447",
+  "\u043D\u0430\u043A\u043E\u043D\u0435\u0447",
+  "\u0442\u044F\u0433",
+  "\u0440\u0435\u043C\u0456\u043D",
+  "\u0440\u0435\u043C\u0435\u043D",
+  "\u0440\u0435\u043C\u043D",
+  "\u0440\u043E\u043B\u0438\u043A",
+  "\u043F\u043E\u043C\u043F",
+  "\u043D\u0430\u0441\u043E\u0441",
+  "\u0442\u0435\u0440\u043C\u043E\u0441\u0442\u0430\u0442",
+  "\u0440\u0430\u0434\u0456\u0430\u0442\u043E\u0440",
+  "\u0440\u0430\u0434\u0438\u0430\u0442\u043E\u0440",
+  "\u0441\u0432\u0456\u0447\u043A",
+  "\u0441\u0432\u0435\u0447",
+  "\u043A\u043E\u0442\u0443\u0448\u043A",
+  "\u043A\u0430\u0442\u0443\u0448\u043A",
+  "\u0434\u0430\u0442\u0447\u0438\u043A",
+  "\u0441\u0443\u043F\u043E\u0440\u0442",
+  "\u0441\u0443\u043F\u043F\u043E\u0440\u0442",
+  "\u0448\u043B\u0430\u043D\u0433",
+  "\u043F\u0430\u0442\u0440\u0443\u0431\u043E\u043A",
+  "\u043F\u0440\u043E\u043A\u043B\u0430\u0434\u043A",
+  "\u0441\u0430\u043B\u044C\u043D\u0438\u043A",
+  "\u043F\u0438\u043B\u044C\u043E\u0432\u0438\u043A",
+  "\u043F\u0438\u043B\u044C\u043D\u0438\u043A",
+  "\u043F\u044B\u043B\u044C\u043D\u0438\u043A",
+  "\u043A\u0443\u043B\u044C\u043E\u0432",
+  "\u0448\u0430\u0440\u043E\u0432",
+  "\u043E\u043F\u043E\u0440",
+  "\u043F\u0440\u0443\u0436\u0438\u043D",
+  "\u0433\u0435\u043D\u0435\u0440\u0430\u0442\u043E\u0440",
+  "\u0441\u0442\u0430\u0440\u0442\u0435\u0440",
+  "\u043A\u043E\u043C\u043F\u0440\u0435\u0441\u043E\u0440",
+  "\u043A\u043E\u043C\u043F\u0440\u0435\u0441\u0441\u043E\u0440",
+  "\u0430\u043A\u0442\u0443\u0430\u0442\u043E\u0440",
+  "\u043B\u0430\u043C\u043F",
+  "\u0437\u0430\u043F\u043E\u0431\u0456\u0436",
+  "\u043F\u0440\u0435\u0434\u043E\u0445\u0440\u0430\u043D",
+  "\u0440\u0435\u043B\u0435",
+  "\u043E\u043B\u0438\u0432",
+  "\u043C\u0430\u0441\u043B",
+  "\u043C\u0430\u0441\u0442\u0438\u043B",
+  "\u0430\u043D\u0442\u0438\u0444\u0440\u0438\u0437",
+  "\u0440\u0456\u0434\u0438\u043D",
+  "\u0436\u0438\u0434\u043A\u043E\u0441\u0442",
+  "\u0430\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440",
+  "\u0430\u043A\u0431",
+  "\u0431\u0430\u0447\u043E\u043A",
+  "\u0432\u0442\u0443\u043B\u043A",
+  "\u0441\u0430\u0439\u043B\u0435\u043D\u0442\u0431\u043B\u043E\u043A",
+  "\u043F\u043E\u0434\u0443\u0448\u043A",
+  "\u0434\u0432\u0456\u0440\u043D\u0438\u043A",
+  "\u0434\u0432\u043E\u0440\u043D\u0438\u043A",
+  "\u0449\u0456\u0442\u043A",
+  "\u0449\u0435\u0442\u043A",
+  "\u0440\u0435\u0439\u043A",
+  "\u0448\u0440\u0443\u0441",
+  "\u043F\u0440\u0438\u0432\u0456\u0434",
+  "\u043F\u0440\u0438\u0432\u043E\u0434",
+  "\u0442\u0440\u043E\u0441",
+  "\u043A\u043B\u0430\u043F\u0430\u043D",
+  "\u0444\u043E\u0440\u0441\u0443\u043D\u043A",
+  "\u0442\u0435\u0440\u043C\u043E\u043C\u0443\u0444\u0442",
+  "\u0432\u0435\u043D\u0442\u0438\u043B\u044F\u0442\u043E\u0440",
+  "\u0444\u0430\u0440\u0430",
+  "\u043B\u0456\u0445\u0442\u0430\u0440",
+  "\u0434\u0437\u0435\u0440\u043A\u0430\u043B",
+  "\u0437\u0435\u0440\u043A\u0430\u043B",
+  "\u043A\u043B\u0456\u043F\u0441",
+  "\u043A\u043B\u0438\u043F\u0441",
+  "\u043F\u0456\u0441\u0442\u043E\u043D",
+  "\u0440\u043E\u0437\u0454\u043C",
+  "\u0440\u0430\u0437\u044A\u0435\u043C",
+  "\u043A\u043E\u043D\u0435\u043A\u0442\u043E\u0440",
+  "\u043A\u043E\u043D\u043D\u0435\u043A\u0442\u043E\u0440",
+  "\u0437\u0447\u0435\u043F\u043B\u0435\u043D",
+  "\u0441\u0446\u0435\u043F\u043B\u0435\u043D",
+  "\u043C\u0430\u0445\u043E\u0432\u0438\u043A",
+  "\u0442\u0443\u0440\u0431\u0456\u043D",
+  "\u0442\u0443\u0440\u0431\u0438\u043D",
+  "\u0433\u0440\u043C"
+];
+var UA_RU_SYNONYMS = [
+  { triggers: ["\u0444\u0456\u043B\u044C\u0442\u0440", "\u0444\u0438\u043B\u044C\u0442\u0440", "filter"], stems: ["\u0444\u0456\u043B\u044C\u0442\u0440", "\u0444\u0438\u043B\u044C\u0442\u0440", "filter"] },
+  { triggers: ["\u0441\u0430\u043B\u043E\u043D", "\u0441\u0430\u043B\u043E\u043D\u0443", "\u0441\u0430\u043B\u043E\u043D\u0430", "\u0441\u0430\u043B\u043E\u043D\u043D\u0438\u0439", "\u0441\u0430\u043B\u043E\u043D\u043D\u044B\u0439", "cabin"], stems: ["\u0441\u0430\u043B\u043E\u043D", "cabin"] },
+  { triggers: ["\u043F\u043E\u0432\u0456\u0442\u0440\u044F\u043D", "\u043F\u043E\u0432\u0456\u0442\u0440\u044F\u043D\u0438\u0439", "\u0432\u043E\u0437\u0434\u0443\u0448\u043D", "air"], stems: ["\u043F\u043E\u0432\u0456\u0442\u0440\u044F\u043D", "\u0432\u043E\u0437\u0434\u0443\u0448\u043D", "air"] },
+  { triggers: ["\u043C\u0430\u0441\u043B\u044F\u043D", "\u043E\u043B\u0438\u0432\u043D", "oil"], stems: ["\u043C\u0430\u0441\u043B\u044F\u043D", "\u043E\u043B\u0438\u0432\u043D", "oil"] },
+  { triggers: ["\u043F\u0430\u043B\u0438\u0432\u043D", "\u0442\u043E\u043F\u043B\u0438\u0432\u043D", "fuel"], stems: ["\u043F\u0430\u043B\u0438\u0432\u043D", "\u0442\u043E\u043F\u043B\u0438\u0432\u043D", "fuel"] },
+  { triggers: ["\u043E\u043B\u0438\u0432", "\u043C\u0430\u0441\u043B", "\u043C\u0430\u0441\u0442\u0438\u043B"], stems: ["\u043E\u043B\u0438\u0432", "\u043C\u0430\u0441\u043B", "\u043C\u0430\u0441\u0442\u0438\u043B", "oil"] },
+  { triggers: ["\u043A\u043E\u043B\u043E\u0434\u043A", "\u043A\u043E\u043B\u043E\u0434\u043A\u0438", "\u043A\u043E\u043B\u043E\u0434\u043E\u043A"], stems: ["\u043A\u043E\u043B\u043E\u0434\u043A", "pad"] },
+  { triggers: ["\u0433\u0430\u043B\u044C\u043C\u0456\u0432\u043D", "\u0433\u0430\u043B\u044C\u043C", "\u0442\u043E\u0440\u043C\u043E\u0437\u043D", "brake"], stems: ["\u0433\u0430\u043B\u044C\u043C\u0456\u0432\u043D", "\u0442\u043E\u0440\u043C\u043E\u0437\u043D", "brake"] },
+  { triggers: ["\u0434\u0438\u0441\u043A", "\u0434\u0438\u0441\u043A\u0438", "\u0434\u0438\u0441\u043A\u0456\u0432"], stems: ["\u0434\u0438\u0441\u043A", "disc", "rotor"] },
+  { triggers: ["\u0441\u0443\u043F\u043E\u0440\u0442", "\u0441\u0443\u043F\u043F\u043E\u0440\u0442", "caliper"], stems: ["\u0441\u0443\u043F\u043E\u0440\u0442", "\u0441\u0443\u043F\u043F\u043E\u0440\u0442", "caliper"] },
+  { triggers: ["\u0430\u043C\u043E\u0440\u0442\u0438\u0437\u0430\u0442\u043E\u0440", "\u0441\u0442\u0456\u0439\u043A", "\u0441\u0442\u043E\u0439\u043A"], stems: ["\u0430\u043C\u043E\u0440\u0442\u0438\u0437\u0430\u0442\u043E\u0440", "\u0441\u0442\u0456\u0439\u043A", "\u0441\u0442\u043E\u0439\u043A", "shock"] },
+  { triggers: ["\u0432\u0430\u0436\u0456\u043B", "\u0432\u0430\u0436\u0435\u043B", "\u0440\u0438\u0447\u0430\u0433", "\u0440\u044B\u0447\u0430\u0433"], stems: ["\u0432\u0430\u0436\u0456\u043B", "\u0432\u0430\u0436\u0435\u043B", "\u0440\u0438\u0447\u0430\u0433", "\u0440\u044B\u0447\u0430\u0433", "arm"] },
+  { triggers: ["\u043F\u0456\u0434\u0448\u0438\u043F\u043D\u0438\u043A", "\u043F\u043E\u0434\u0448\u0438\u043F\u043D\u0438\u043A", "\u0441\u0442\u0443\u043F\u0438\u0446"], stems: ["\u043F\u0456\u0434\u0448\u0438\u043F\u043D\u0438\u043A", "\u043F\u043E\u0434\u0448\u0438\u043F\u043D\u0438\u043A", "\u0441\u0442\u0443\u043F\u0438\u0446", "bearing"] },
+  { triggers: ["\u043D\u0430\u043A\u0456\u043D\u0435\u0447", "\u043D\u0430\u043A\u043E\u043D\u0435\u0447"], stems: ["\u043D\u0430\u043A\u0456\u043D\u0435\u0447", "\u043D\u0430\u043A\u043E\u043D\u0435\u0447", "\u0440\u0443\u043B\u044C\u043E\u0432", "\u0440\u0443\u043B\u0435\u0432"] },
+  { triggers: ["\u0442\u044F\u0433", "\u0440\u0443\u043B\u044C\u043E\u0432", "\u0440\u0443\u043B\u0435\u0432"], stems: ["\u0442\u044F\u0433", "\u043D\u0430\u043A\u043E\u043D\u0435\u0447", "\u043D\u0430\u043A\u0456\u043D\u0435\u0447"] },
+  { triggers: ["\u043A\u0443\u043B\u044C\u043E\u0432", "\u0448\u0430\u0440\u043E\u0432"], stems: ["\u043A\u0443\u043B\u044C\u043E\u0432", "\u0448\u0430\u0440\u043E\u0432", "\u043E\u043F\u043E\u0440"] },
+  { triggers: ["\u0441\u0432\u0456\u0447\u043A", "\u0441\u0432\u0435\u0447"], stems: ["\u0441\u0432\u0456\u0447\u043A", "\u0441\u0432\u0435\u0447", "spark"] },
+  { triggers: ["\u043A\u043E\u0442\u0443\u0448\u043A", "\u043A\u0430\u0442\u0443\u0448\u043A", "ignition", "coil"], stems: ["\u043A\u043E\u0442\u0443\u0448\u043A", "\u043A\u0430\u0442\u0443\u0448\u043A", "coil"] },
+  { triggers: ["\u0440\u0435\u043C\u0456\u043D", "\u0440\u0435\u043C\u0435\u043D", "\u0440\u0435\u043C\u043D", "belt"], stems: ["\u0440\u0435\u043C\u0456\u043D", "\u0440\u0435\u043C\u0435\u043D", "\u0440\u0435\u043C\u043D", "belt"] },
+  { triggers: ["\u043F\u043E\u043C\u043F", "\u043D\u0430\u0441\u043E\u0441", "pump"], stems: ["\u043F\u043E\u043C\u043F", "\u043D\u0430\u0441\u043E\u0441", "pump"] },
+  { triggers: ["\u0440\u0430\u0434\u0456\u0430\u0442\u043E\u0440", "\u0440\u0430\u0434\u0438\u0430\u0442\u043E\u0440", "radiator"], stems: ["\u0440\u0430\u0434\u0456\u0430\u0442\u043E\u0440", "\u0440\u0430\u0434\u0438\u0430\u0442\u043E\u0440", "radiator"] },
+  { triggers: ["\u0442\u0435\u0440\u043C\u043E\u0441\u0442\u0430\u0442", "thermostat"], stems: ["\u0442\u0435\u0440\u043C\u043E\u0441\u0442\u0430\u0442", "thermostat"] },
+  { triggers: ["\u0437\u0430\u043F\u043E\u0431\u0456\u0436", "\u043F\u0440\u0435\u0434\u043E\u0445\u0440\u0430\u043D", "fuse"], stems: ["\u0437\u0430\u043F\u043E\u0431\u0456\u0436", "\u043F\u0440\u0435\u0434\u043E\u0445\u0440\u0430\u043D", "fuse"] },
+  { triggers: ["\u043B\u0430\u043C\u043F", "\u0430\u0432\u0442\u043E\u043B\u0430\u043C\u043F", "lamp", "bulb"], stems: ["\u043B\u0430\u043C\u043F", "\u0430\u0432\u0442\u043E\u043B\u0430\u043C\u043F", "lamp", "bulb"] },
+  { triggers: ["led-\u043B\u0430\u043C\u043F\u0438", "led"], stems: ["led", "\u0441\u0432\u0456\u0442\u043B\u043E\u0434\u0456\u043E\u0434", "\u043B\u0430\u043C\u043F"] },
+  { triggers: ["\u0456\u0437\u043E\u043B\u044F\u0446\u0456\u0439\u043D\u0430", "\u0456\u0437\u043E\u043B\u0435\u043D\u0442\u0430", "\u0441\u0442\u0440\u0456\u0447\u043A\u0430"], stems: ["\u0456\u0437\u043E\u043B\u0435\u043D\u0442", "\u0456\u0437\u043E\u043B\u044F\u0446\u0456\u0439\u043D", "\u0441\u0442\u0440\u0456\u0447\u043A", "\u0442\u0435\u0440\u043C\u043E\u0443\u0441\u0430\u0434\u043A\u0430", "\u0433\u043E\u0444\u0440\u0430"] },
+  { triggers: ["3d-\u0434\u0435\u0442\u0430\u043B\u044C", "3d"], stems: ["3d", "\u0434\u0440\u0443\u043A", "\u043A\u043B\u0456\u043F\u0441", "\u043A\u0440\u0456\u043F\u043B\u0435\u043D"] },
+  { triggers: ["\u043A\u043B\u0456\u043F\u0441", "\u043A\u043B\u0438\u043F\u0441", "\u043F\u0456\u0441\u0442\u043E\u043D"], stems: ["\u043A\u043B\u0456\u043F\u0441", "\u043A\u043B\u0438\u043F\u0441", "\u043F\u0456\u0441\u0442\u043E\u043D"] },
+  { triggers: ["\u0440\u043E\u0437'\u0454\u043C", "\u0440\u043E\u0437\u0454\u043C", "\u0440\u0430\u0437\u044A\u0435\u043C", "\u043A\u043B\u0435\u043C", "\u043A\u043E\u043D\u0435\u043A\u0442\u043E\u0440", "\u043A\u043E\u043D\u043D\u0435\u043A\u0442\u043E\u0440"], stems: ["\u0440\u043E\u0437'\u0454\u043C", "\u0440\u043E\u0437\u0454\u043C", "\u0440\u0430\u0437\u044A\u0435\u043C", "\u043A\u043B\u0435\u043C", "\u043A\u043E\u043D\u0435\u043A\u0442\u043E\u0440", "\u043A\u043E\u043D\u043D\u0435\u043A\u0442\u043E\u0440"] },
+  { triggers: ["\u043E\u0431\u0456\u0433\u0440\u0456\u0432\u0430\u0447", "\u043E\u0442\u043E\u043F\u0438\u0442\u0435\u043B", "\u043F\u0456\u0447\u043A", "\u043F\u0435\u0447\u043A", "\u0430\u043A\u0442\u0443\u0430\u0442\u043E\u0440", "\u0437\u0430\u0441\u043B\u043E\u043D\u043A"], stems: ["\u043E\u0431\u0456\u0433\u0440\u0456\u0432\u0430\u0447", "\u043E\u0442\u043E\u043F\u0438\u0442\u0435\u043B", "\u043F\u0456\u0447\u043A", "\u043F\u0435\u0447\u043A", "\u0430\u043A\u0442\u0443\u0430\u0442\u043E\u0440", "\u0437\u0430\u0441\u043B\u043E\u043D\u043A"] },
+  { triggers: ["\u0434\u0437\u0435\u0440\u043A\u0430\u043B", "\u0437\u0435\u0440\u043A\u0430\u043B"], stems: ["\u0434\u0437\u0435\u0440\u043A\u0430\u043B", "\u0437\u0435\u0440\u043A\u0430\u043B", "\u0448\u0435\u0441\u0442\u0435\u0440\u043D"] },
+  { triggers: ["\u043F\u0435\u0440\u0435\u0434\u043D", "\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0439", "\u043F\u0435\u0440\u0435\u0434\u043D\u0456", "front"], stems: ["\u043F\u0435\u0440\u0435\u0434\u043D", "\u043F\u0435\u0440\u0435\u0434", "front"] },
+  { triggers: ["\u0437\u0430\u0434\u043D", "\u0437\u0430\u0434\u043D\u0456\u0439", "\u0437\u0430\u0434\u043D\u0456", "rear"], stems: ["\u0437\u0430\u0434\u043D", "rear"] },
+  { triggers: ["\u043B\u0456\u0432", "\u043B\u0456\u0432\u0438\u0439", "\u043B\u0435\u0432\u044B\u0439", "left"], stems: ["\u043B\u0456\u0432", "\u043B\u0435\u0432", "left"] },
+  { triggers: ["\u043F\u0440\u0430\u0432", "\u043F\u0440\u0430\u0432\u0438\u0439", "\u043F\u0440\u0430\u0432\u044B\u0439", "right"], stems: ["\u043F\u0440\u0430\u0432", "right"] }
+];
+function normalizeSearchToken(s) {
+  return s.toLowerCase().replace(/[\s\-_./]+/g, "");
+}
+function stripQueryNoise(raw) {
+  return raw.replace(/[·•|].*$/u, " ").replace(/\([^)]*\)/g, " ").replace(/\b(19[89]\d|20[0-3]\d)\b/g, " ").replace(/[«»",;!?]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function cleanVehicleToken(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  const stripped = stripQueryNoise(raw);
+  const words = stripped.split(/\s+/).map((w) => w.replace(/^[-–—_./]+|[-–—_./]+$/g, "").trim()).filter((w) => {
+    if (!w) return false;
+    const lower = w.toLowerCase();
+    if (FILLER_WORDS.has(lower) || FUEL_NOISE_WORDS.has(lower)) return false;
+    return true;
+  });
+  return words.join(" ").trim();
+}
+function isOemArticleQuery(raw) {
+  const cleaned = raw.trim().replace(/^[«»"']+|[«»"']+$/g, "").trim();
+  if (!cleaned) return false;
+  if (CYRILLIC_RE.test(cleaned)) return false;
+  if (!DIGIT_RE.test(cleaned)) return false;
+  if (!ASCII_ARTICLE_RE.test(cleaned)) return false;
+  const compact = cleaned.replace(/[\s\-_./]+/g, "");
+  if (compact.length < 3 || compact.length > 28) return false;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 1) {
+    return true;
+  }
+  if (words.length <= 4 && words.every((w) => /^[A-Za-z0-9\-_./]{1,6}$/.test(w))) {
+    const lettersAndDigitsOnly = words.some((w) => DIGIT_RE.test(w));
+    return lettersAndDigitsOnly;
+  }
+  return false;
+}
+function extractPureArticle(raw) {
+  const stripped = stripQueryNoise(raw);
+  const candidate = stripped || raw.trim();
+  return candidate.replace(/[\s,;"'«»]+/g, "").toUpperCase();
+}
+function stemWord(raw) {
+  const w = raw.toLowerCase().trim();
+  if (w.length <= 3) return w;
+  const stripped = w.replace(
+    /(ами|ями|ого|ої|еї|ими|іми|ний|ній|ный|ная|ное|ные|ній|ння|ова|ева|ька|ький|ьке|ського|ської|на|не|ні|ая|ое|ие|ые|ів|ев|ов|ей|іх|их|ых|ом|ем|а|я|и|і|ы|о|у|ю|е|є|ь|й)$/u,
+    ""
+  );
+  if (stripped.length >= 4) return stripped;
+  const shorter = w.replace(/(а|я|и|і|ы|о|у|ю|е|ь|й)$/u, "");
+  if (shorter.length >= 3) return shorter;
+  return w;
+}
+function expandWordStems(word) {
+  const lower = word.toLowerCase().trim();
+  if (!lower) return [];
+  const variants = /* @__PURE__ */ new Set([lower]);
+  const stemmed = stemWord(lower);
+  if (stemmed.length >= 3) variants.add(stemmed);
+  for (const entry of UA_RU_SYNONYMS) {
+    const matched = entry.triggers.some(
+      (tr) => lower === tr || lower.startsWith(tr) || stemmed.startsWith(tr)
+    );
+    if (matched) {
+      entry.stems.forEach((s) => variants.add(s));
+    }
+  }
+  return Array.from(variants);
+}
+function isCoreNoun(word) {
+  const lower = word.toLowerCase();
+  return CORE_PART_NOUN_ROOTS.some((root) => lower.startsWith(root));
+}
+function isCabinToken(word) {
+  const lower = word.toLowerCase();
+  return lower.startsWith("\u0441\u0430\u043B\u043E\u043D") || lower === "cabin";
+}
+function isAirToken(word) {
+  const lower = word.toLowerCase();
+  return lower.startsWith("\u043F\u043E\u0432\u0456\u0442\u0440\u044F\u043D") || lower.startsWith("\u0432\u043E\u0437\u0434\u0443\u0448\u043D") || lower === "air";
+}
+function selectCorePartWords(words) {
+  if (words.length === 0) return { primaryPair: [], singleCore: "" };
+  if (words.length === 1) return { primaryPair: [words[0]], singleCore: words[0] };
+  const hasCabin = words.some(isCabinToken);
+  const refined = hasCabin ? words.filter((w) => !isAirToken(w)) : words;
+  const pool = refined.length > 0 ? refined : words;
+  if (pool.length <= 2) {
+    const noun2 = pool.find(isCoreNoun) || pool[0];
+    return { primaryPair: pool, singleCore: noun2 };
+  }
+  const nounIdx = pool.findIndex(isCoreNoun);
+  const noun = nounIdx >= 0 ? pool[nounIdx] : pool[0];
+  const rest = pool.filter((_, idx) => idx !== (nounIdx >= 0 ? nounIdx : 0));
+  const cabinMod = rest.find(isCabinToken);
+  const bestMod = cabinMod || rest.sort((a, b) => b.length - a.length)[0];
+  return {
+    primaryPair: bestMod ? [noun, bestMod] : [noun],
+    singleCore: noun
+  };
+}
+function splitMeaningfulWords(text) {
+  return text.split(/\s+/).map((w) => w.replace(/^[-–—_./]+|[-–—_./]+$/g, "").trim()).filter((w) => {
+    if (w.length < 2) return false;
+    const lower = w.toLowerCase();
+    if (FILLER_WORDS.has(lower)) return false;
+    return true;
+  });
+}
+function stripVehicleWordsFromPart(partWords, vehicleTokens) {
+  if (vehicleTokens.length === 0) return partWords;
+  const vSet = new Set(vehicleTokens.map((t) => t.toLowerCase()));
+  const filtered = partWords.filter((w) => !vSet.has(w.toLowerCase()));
+  return filtered.length > 0 ? filtered : partWords;
+}
+function prepareCatalogSearch(params) {
+  const rawQuery = (params.query || "").trim();
+  if (!rawQuery) {
+    return {
+      rawQuery: "",
+      cleanedPartQuery: "",
+      isOemArticle: false,
+      pureArticle: "",
+      vehicleMake: cleanVehicleToken(params.vehicleMake),
+      vehicleModel: cleanVehicleToken(params.vehicleModel),
+      supplierQueries: [],
+      partKeywords: [],
+      vehicleKeywords: []
+    };
+  }
+  const noiseStrippedFull = stripQueryNoise(rawQuery);
+  const forSplitMatch = noiseStrippedFull.match(/^(.+?)\s+(?:для|for)\s+(.+)$/i);
+  const partSectionRaw = forSplitMatch ? forSplitMatch[1].trim() : noiseStrippedFull;
+  const inlineVehicleRaw = forSplitMatch ? forSplitMatch[2].trim() : "";
+  if (isOemArticleQuery(partSectionRaw)) {
+    const pureArticle = extractPureArticle(partSectionRaw);
+    return {
+      rawQuery,
+      cleanedPartQuery: pureArticle,
+      isOemArticle: true,
+      pureArticle,
+      vehicleMake: "",
+      vehicleModel: "",
+      supplierQueries: [pureArticle],
+      partKeywords: [pureArticle.toLowerCase()],
+      vehicleKeywords: []
+    };
+  }
+  let vehicleMake = cleanVehicleToken(params.vehicleMake);
+  let vehicleModel = cleanVehicleToken(params.vehicleModel);
+  if (!vehicleMake && !vehicleModel && inlineVehicleRaw) {
+    const inlineTokens = splitMeaningfulWords(inlineVehicleRaw).filter(
+      (w) => !FUEL_NOISE_WORDS.has(w.toLowerCase())
+    );
+    if (inlineTokens.length > 0) {
+      vehicleMake = inlineTokens[0];
+      vehicleModel = inlineTokens.slice(1).join(" ");
+    }
+  }
+  const vehicleTokens = [
+    ...vehicleMake.split(/\s+/).filter(Boolean),
+    ...vehicleModel.split(/\s+/).filter(Boolean)
+  ].filter((t) => t.length >= 2 && !FILLER_WORDS.has(t.toLowerCase()) && !FUEL_NOISE_WORDS.has(t.toLowerCase()));
+  const vehicleLabel = [vehicleMake, vehicleModel].filter(Boolean).join(" ").trim();
+  const rawPartWords = splitMeaningfulWords(partSectionRaw);
+  const partWordsWithoutNoise = rawPartWords.filter((w) => {
+    const lower = w.toLowerCase();
+    if (vehicleTokens.length > 0 && FUEL_NOISE_WORDS.has(lower)) return false;
+    return true;
+  });
+  const partWords = stripVehicleWordsFromPart(
+    partWordsWithoutNoise.length > 0 ? partWordsWithoutNoise : rawPartWords,
+    vehicleTokens
+  );
+  const joinedPartLower = partWords.join(" ").toLowerCase();
+  if (joinedPartLower === "led-\u043B\u0430\u043C\u043F\u0438") {
+    const q = vehicleLabel ? `LED ${vehicleLabel}` : "LED";
+    return {
+      rawQuery,
+      cleanedPartQuery: "LED",
+      isOemArticle: false,
+      pureArticle: "",
+      vehicleMake,
+      vehicleModel,
+      supplierQueries: vehicleLabel ? [q, "LED"] : ["LED"],
+      partKeywords: ["led"],
+      vehicleKeywords: vehicleTokens.map((t) => t.toLowerCase())
+    };
+  }
+  if (joinedPartLower === "3d-\u0434\u0435\u0442\u0430\u043B\u044C") {
+    const q = vehicleLabel ? `3D ${vehicleLabel}` : "3D";
+    return {
+      rawQuery,
+      cleanedPartQuery: "3D",
+      isOemArticle: false,
+      pureArticle: "",
+      vehicleMake,
+      vehicleModel,
+      supplierQueries: vehicleLabel ? [q, "3D"] : ["3D"],
+      partKeywords: ["3d"],
+      vehicleKeywords: vehicleTokens.map((t) => t.toLowerCase())
+    };
+  }
+  const { primaryPair, singleCore } = selectCorePartWords(partWords);
+  const lowerPair = primaryPair.map((w) => w.toLowerCase());
+  const lowerSingleCore = singleCore.toLowerCase();
+  const cleanedPartQuery = lowerPair.join(" ").trim() || partSectionRaw.trim();
+  const supplierCandidates = [];
+  const pushUnique = (val) => {
+    const clean = val.replace(/\s+/g, " ").trim();
+    if (clean.length < 2) return;
+    if (!supplierCandidates.some((existing) => existing.toLowerCase() === clean.toLowerCase())) {
+      supplierCandidates.push(clean);
+    }
+  };
+  if (vehicleLabel) {
+    if (lowerPair.length > 0) {
+      pushUnique(`${lowerPair.join(" ")} ${vehicleLabel}`);
+    }
+    if (lowerSingleCore && lowerPair.length > 1) {
+      pushUnique(`${lowerSingleCore} ${vehicleLabel}`);
+    }
+    if (lowerPair.length === 0) {
+      pushUnique(vehicleLabel);
+    }
+  } else {
+    if (lowerPair.length > 0) {
+      pushUnique(lowerPair.join(" "));
+    }
+    if (lowerSingleCore && lowerPair.length > 1) {
+      pushUnique(lowerSingleCore);
+    }
+    if (supplierCandidates.length === 0 && partSectionRaw) {
+      pushUnique(partSectionRaw);
+    }
+  }
+  return {
+    rawQuery,
+    cleanedPartQuery,
+    isOemArticle: false,
+    pureArticle: "",
+    vehicleMake,
+    vehicleModel,
+    supplierQueries: supplierCandidates,
+    partKeywords: lowerPair,
+    vehicleKeywords: vehicleTokens.map((t) => t.toLowerCase())
+  };
+}
+
+// server/integrations.ts
 var BLOCKED_HOSTNAMES = /* @__PURE__ */ new Set([
   "localhost",
   "127.0.0.1",
@@ -1222,19 +1711,24 @@ function mapUtrRow(row, idx) {
     image
   };
 }
-function buildUtrEndpoints(_parsedUrl, articleToken) {
+function buildUtrEndpoints(_parsedUrl, searchTerm, isOemArticle = true) {
   const origin = UTR_ORIGIN;
-  const enc = encodeURIComponent(articleToken);
+  const enc = encodeURIComponent(searchTerm);
   const loginUrls = [
     `${UTR_ORIGIN}/api/login_check?browser_fingerprint=${encodeURIComponent(UTR_BROWSER_FINGERPRINT)}`,
     `${UTR_ORIGIN}/api/login_check`
   ];
   const postSearchUrl = `${UTR_ORIGIN}/api/search`;
-  const getSearchUrls = [
+  const getSearchUrls = isOemArticle ? [
     `${UTR_ORIGIN}/api/search/${enc}`,
     `${UTR_ORIGIN}/api/search/${enc}?info=1`,
     `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
     `${UTR_ORIGIN}/api/wares?article=${enc}`
+  ] : [
+    `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
+    `${UTR_ORIGIN}/api/search?query=${enc}`,
+    `${UTR_ORIGIN}/api/search/${enc}`,
+    `${UTR_ORIGIN}/api/search/${enc}?info=1`
   ];
   return { origin, loginUrls, postSearchUrl, getSearchUrls };
 }
@@ -1293,7 +1787,7 @@ async function acquireUtrBearerTokenDetailed(origin, loginUrls, login, passwordO
   }
   return { ok: false, status: lastStatus, error: lastError };
 }
-async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken) {
+async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, searchTerm, isOemArticle = true) {
   const headers = {
     Authorization: `Bearer ${bearer}`,
     Accept: "application/json",
@@ -1302,14 +1796,28 @@ async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, art
   let lastError = "";
   let lastTotalRows = 0;
   let lastEndpoint = "";
-  const postBodies = [
+  const postBodies = isOemArticle ? [
     {
-      query: articleToken,
-      article: articleToken,
-      searches: [{ article: articleToken }]
+      query: searchTerm,
+      article: searchTerm,
+      searches: [{ article: searchTerm }]
     },
     {
-      article: articleToken
+      article: searchTerm
+    }
+  ] : [
+    {
+      query: searchTerm,
+      searches: [{ article: searchTerm }]
+    },
+    {
+      query: searchTerm
+    },
+    {
+      search: searchTerm
+    },
+    {
+      article: searchTerm
     }
   ];
   for (const body of postBodies) {
@@ -1469,13 +1977,25 @@ async function testUniqueTradeConnection(params) {
 }
 async function queryUniqueTradeApi(params) {
   if (params.mode !== "live" || !params.apiKey) return [];
-  const rawQuery = params.query.trim();
-  if (rawQuery.length < 3) return [];
   const targetUrlStr = normalizeUtrBaseUrl(params.apiUrl);
   const check = validateExternalUrl(targetUrlStr);
   if (!check.ok) return [];
-  const articleToken = rawQuery.replace(/\s+/g, "");
-  const { origin, loginUrls, postSearchUrl, getSearchUrls } = buildUtrEndpoints(check.url, articleToken);
+  const rawCandidates = params.candidateQueries && params.candidateQueries.length > 0 ? params.candidateQueries : [params.query];
+  const isArticle = params.isOemArticle !== void 0 ? params.isOemArticle : isOemArticleQuery(params.query);
+  const normalizedCandidates = [];
+  for (const cand of rawCandidates) {
+    const cleaned = isArticle ? extractPureArticle(cand) : stripQueryNoise(cand).replace(/(?:^|\s)(?:для|for)(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
+    if (cleaned.length < 3) continue;
+    if (!normalizedCandidates.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+      normalizedCandidates.push(cleaned);
+    }
+  }
+  if (normalizedCandidates.length === 0) return [];
+  const { origin, loginUrls, postSearchUrl } = buildUtrEndpoints(
+    check.url,
+    normalizedCandidates[0],
+    isArticle
+  );
   let bearer = params.apiKey.trim();
   if (params.login.trim()) {
     const authRes = await acquireUtrBearerTokenDetailed(
@@ -1489,11 +2009,23 @@ async function queryUniqueTradeApi(params) {
       bearer = authRes.token;
     }
   }
-  const searchRes = await executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken);
-  if (searchRes.items.length === 0 && params.login.trim()) {
+  for (const searchTerm of normalizedCandidates) {
+    const { getSearchUrls } = buildUtrEndpoints(check.url, searchTerm, isArticle);
+    const searchRes = await executeUtrArticleSearch(
+      postSearchUrl,
+      getSearchUrls,
+      bearer,
+      searchTerm,
+      isArticle
+    );
+    if (searchRes.items.length > 0) {
+      return searchRes.items;
+    }
+  }
+  if (params.login.trim()) {
     UTR_TOKEN_CACHE.delete(`${origin}|${params.login.trim().toLowerCase()}`);
   }
-  return searchRes.items;
+  return [];
 }
 function mapAutonovaRow(row, idx, clientDetail) {
   const merged = clientDetail ? { ...row, ...clientDetail } : row;
@@ -1774,8 +2306,17 @@ async function lookupAutonovaImagesByArticles(params) {
 }
 async function queryAutonovaApi(params) {
   if (!params.login || !params.password) return [];
-  const rawQuery = params.query.trim();
-  if (rawQuery.length < 3) return [];
+  const rawCandidates = params.candidateQueries && params.candidateQueries.length > 0 ? params.candidateQueries : [params.query];
+  const isArticle = params.isOemArticle !== void 0 ? params.isOemArticle : isOemArticleQuery(params.query);
+  const normalizedCandidates = [];
+  for (const cand of rawCandidates) {
+    const cleaned = isArticle ? extractPureArticle(cand) : stripQueryNoise(cand).replace(/(?:^|\s)(?:для|for)(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
+    if (cleaned.length < 3) continue;
+    if (!normalizedCandidates.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+      normalizedCandidates.push(cleaned);
+    }
+  }
+  if (normalizedCandidates.length === 0) return [];
   const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
   const catalogCheck = validateExternalUrl(baseUrl);
   if (!catalogCheck.ok) return [];
@@ -1786,43 +2327,71 @@ async function queryAutonovaApi(params) {
     password: params.password,
     clientId: params.clientId
   });
-  const articleToken = rawQuery.replace(/\s+/g, "");
-  const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
   let rawRows = [];
-  try {
-    const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6e3);
-    rawRows = collectUtrRows(payload);
-    if (rawRows.length === 0) rawRows = normalizeRows(payload);
-  } catch {
+  let matchedTokenForImageCache = "";
+  if (isArticle) {
+    const articleToken = normalizedCandidates[0];
+    const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
     try {
-      const target = new URL(catalogCheck.url.toString());
-      target.searchParams.set("q", rawQuery);
-      if (params.clientId) target.searchParams.set("clientId", params.clientId);
-      const payload = await fetchJsonWithTimeout(target.toString(), headers, 5e3);
-      rawRows = normalizeRows(payload);
+      const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6e3);
+      rawRows = collectUtrRows(payload);
+      if (rawRows.length === 0) rawRows = normalizeRows(payload);
+      if (rawRows.length > 0) matchedTokenForImageCache = articleToken;
     } catch {
-      return [];
+      try {
+        const target = new URL(catalogCheck.url.toString());
+        target.searchParams.set("q", articleToken);
+        if (params.clientId) target.searchParams.set("clientId", params.clientId);
+        const payload = await fetchJsonWithTimeout(target.toString(), headers, 5e3);
+        rawRows = normalizeRows(payload);
+      } catch {
+        return [];
+      }
+    }
+  } else {
+    for (const candidate of normalizedCandidates) {
+      const enc = encodeURIComponent(candidate);
+      const qTarget = new URL(catalogCheck.url.toString());
+      qTarget.searchParams.set("q", candidate);
+      if (params.clientId) qTarget.searchParams.set("clientId", params.clientId);
+      const textEndpoints = [
+        `${baseUrl}/wares/search?query=${enc}`,
+        `${baseUrl}/wares?search=${enc}`,
+        qTarget.toString()
+      ];
+      for (const endpoint of textEndpoints) {
+        try {
+          const payload = await fetchJsonWithTimeout(endpoint, headers, 5e3);
+          const rows = collectUtrRows(payload);
+          rawRows = rows.length > 0 ? rows : normalizeRows(payload);
+          if (rawRows.length > 0) break;
+        } catch {
+        }
+      }
+      if (rawRows.length > 0) break;
     }
   }
   if (rawRows.length === 0) return [];
   const andOrigin = "https://api.autonovad.ua";
-  const normQuery = normalizeArticleCacheKey(articleToken);
-  if (normQuery) {
-    const cachedImageRows = [];
-    for (const r of rawRows) {
-      const rowBrand = typeof r.ProducerName === "string" && r.ProducerName.trim() || typeof r.producerName === "string" && r.producerName.trim() || typeof r.brand === "string" && r.brand.trim() || (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : "") || "";
-      const found = extractAndNormalizeSupplierImage(
-        [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
-        andOrigin
-      ) || findDeepImageUrl(r, andOrigin);
-      if (found) {
-        cachedImageRows.push({ brand: rowBrand, image: found });
+  if (matchedTokenForImageCache) {
+    const normQuery = normalizeArticleCacheKey(matchedTokenForImageCache);
+    if (normQuery) {
+      const cachedImageRows = [];
+      for (const r of rawRows) {
+        const rowBrand = typeof r.ProducerName === "string" && r.ProducerName.trim() || typeof r.producerName === "string" && r.producerName.trim() || typeof r.brand === "string" && r.brand.trim() || (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : "") || "";
+        const found = extractAndNormalizeSupplierImage(
+          [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+          andOrigin
+        ) || findDeepImageUrl(r, andOrigin);
+        if (found) {
+          cachedImageRows.push({ brand: rowBrand, image: found });
+        }
       }
+      AUTONOVA_ARTICLE_ROWS_CACHE.set(normQuery, {
+        rows: cachedImageRows,
+        expiresAt: Date.now() + (cachedImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS)
+      });
     }
-    AUTONOVA_ARTICLE_ROWS_CACHE.set(normQuery, {
-      rows: cachedImageRows,
-      expiresAt: Date.now() + (cachedImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS)
-    });
   }
   const limited = rawRows.slice(0, 8);
   const results = await Promise.all(
@@ -3276,35 +3845,6 @@ function toPublicProduct(rec, markupPercent) {
     imageUrl: image
   };
 }
-function normalizeSearchToken(s) {
-  return s.toLowerCase().replace(/[\s\-_.\/]+/g, "");
-}
-var QUERY_SYNONYMS = {
-  "\u0456\u0437\u043E\u043B\u044F\u0446\u0456\u0439\u043D\u0430": ["\u0456\u0437\u043E\u043B\u0435\u043D\u0442\u0430", "\u0456\u0437\u043E\u043B\u044F\u0446\u0456\u0439\u043D", "\u0442\u0435\u0440\u043C\u043E\u0443\u0441\u0430\u0434\u043A\u0430", "\u0433\u043E\u0444\u0440\u0430"],
-  "\u0441\u0442\u0440\u0456\u0447\u043A\u0430": ["\u0456\u0437\u043E\u043B\u0435\u043D\u0442\u0430", "\u0441\u0442\u0440\u0456\u0447\u043A"],
-  "\u0430\u0432\u0442\u043E\u043B\u0430\u043C\u043F\u0430": ["\u043B\u0430\u043C\u043F\u0430", "\u0430\u0432\u0442\u043E\u043B\u0430\u043C\u043F", "lamp", "bulb", "h7", "h4", "w5w"],
-  "led-\u043B\u0430\u043C\u043F\u0438": ["led", "\u0441\u0432\u0456\u0442\u043B\u043E\u0434\u0456\u043E\u0434"],
-  "3d-\u0434\u0435\u0442\u0430\u043B\u044C": ["3d", "\u0434\u0440\u0443\u043A", "\u043A\u043B\u0456\u043F\u0441", "\u043A\u0440\u0456\u043F\u043B\u0435\u043D"],
-  "\u043A\u043B\u0456\u043F\u0441\u0430": ["\u043A\u043B\u0456\u043F\u0441", "\u043F\u0456\u0441\u0442\u043E\u043D"],
-  "\u0444\u0456\u043B\u044C\u0442\u0440": ["\u0444\u0456\u043B\u044C\u0442\u0440", "filter"],
-  "\u043C\u0430\u0441\u043B\u044F\u043D\u0438\u0439": ["\u043C\u0430\u0441\u043B\u044F\u043D", "\u043E\u043B\u0438\u0432\u043D", "oil"],
-  "\u043F\u043E\u0432\u0456\u0442\u0440\u044F\u043D\u0438\u0439": ["\u043F\u043E\u0432\u0456\u0442\u0440\u044F\u043D", "air"],
-  "\u0441\u0432\u0456\u0447\u043A\u0430": ["\u0441\u0432\u0456\u0447\u043A", "spark"],
-  "\u043A\u043E\u0442\u0443\u0448\u043A\u0430": ["\u043A\u043E\u0442\u0443\u0448\u043A", "ignition", "coil"],
-  "\u0440\u0435\u043C\u0456\u043D\u044C": ["\u0440\u0435\u043C\u0456\u043D", "\u0440\u0435\u043C\u0435\u043D", "belt"],
-  "\u043F\u043E\u043C\u043F\u0430": ["\u043F\u043E\u043C\u043F", "\u043D\u0430\u0441\u043E\u0441"],
-  "\u0430\u043C\u043E\u0440\u0442\u0438\u0437\u0430\u0442\u043E\u0440": ["\u0430\u043C\u043E\u0440\u0442\u0438\u0437\u0430\u0442\u043E\u0440", "\u0441\u0442\u0456\u0439\u043A"],
-  "\u0432\u0430\u0436\u0456\u043B\u044C": ["\u0432\u0430\u0436\u0456\u043B", "\u0432\u0430\u0436\u0435\u043B", "\u0440\u0438\u0447\u0430\u0433"],
-  "\u043F\u0456\u0434\u0448\u0438\u043F\u043D\u0438\u043A": ["\u043F\u0456\u0434\u0448\u0438\u043F\u043D\u0438\u043A", "\u0441\u0442\u0443\u043F\u0438\u0446"],
-  "\u0442\u044F\u0433\u0430": ["\u0442\u044F\u0433", "\u043D\u0430\u043A\u043E\u043D\u0435\u0447\u043D\u0438\u043A"],
-  "\u043A\u043E\u043B\u043E\u0434\u043A\u0438": ["\u043A\u043E\u043B\u043E\u0434\u043A", "\u043A\u043E\u043B\u043E\u0434\u043A\u0438"],
-  "\u0433\u0430\u043B\u044C\u043C\u0456\u0432\u043D\u0456": ["\u0433\u0430\u043B\u044C\u043C\u0456\u0432\u043D", "\u0442\u043E\u0440\u043C\u043E\u0437\u043D"],
-  "\u0433\u0430\u043B\u044C\u043C\u0456\u0432\u043D\u0438\u0439": ["\u0433\u0430\u043B\u044C\u043C\u0456\u0432\u043D", "\u0442\u043E\u0440\u043C\u043E\u0437\u043D"],
-  "\u0441\u0443\u043F\u043E\u0440\u0442": ["\u0441\u0443\u043F\u043E\u0440\u0442", "\u0441\u0443\u043F\u043F\u043E\u0440\u0442"],
-  "\u0440\u043E\u0437'\u0454\u043C": ["\u0440\u043E\u0437'\u0454\u043C", "\u0440\u0430\u0437\u044A\u0435\u043C", "\u0440\u043E\u0437\u0454\u043C", "\u043A\u043B\u0435\u043C", "\u043A\u043E\u043D\u043D\u0435\u043A\u0442\u043E\u0440"],
-  "\u043E\u0431\u0456\u0433\u0440\u0456\u0432\u0430\u0447": ["\u043E\u0431\u0456\u0433\u0440\u0456\u0432\u0430\u0447", "\u043E\u0442\u043E\u043F\u0438\u0442\u0435\u043B", "\u043F\u0456\u0447\u043A", "\u0430\u043A\u0442\u0443\u0430\u0442\u043E\u0440", "\u0437\u0430\u0441\u043B\u043E\u043D\u043A"],
-  "\u0434\u0437\u0435\u0440\u043A\u0430\u043B\u043E": ["\u0434\u0437\u0435\u0440\u043A\u0430\u043B", "\u0448\u0435\u0441\u0442\u0435\u0440\u043D"]
-};
 var CATEGORY_SUPPLIER_SEED = {
   "engine-service": "\u0444\u0456\u043B\u044C\u0442\u0440",
   "suspension-steering": "\u0430\u043C\u043E\u0440\u0442\u0438\u0437\u0430\u0442\u043E\u0440",
@@ -3313,63 +3853,63 @@ var CATEGORY_SUPPLIER_SEED = {
   "cooling-heating": "\u0442\u0435\u0440\u043C\u043E\u0441\u0442\u0430\u0442",
   "oils-chemicals-batteries": "\u043E\u043B\u0438\u0432\u0430"
 };
-function expandQueryWordVariants(word) {
-  const variants = /* @__PURE__ */ new Set([word]);
-  if (QUERY_SYNONYMS[word]) {
-    QUERY_SYNONYMS[word].forEach((s) => variants.add(s));
-  }
-  const stripped = word.replace(/(ами|ями|ого|ої|ими|іми|ний|ній|на|не|ні|а|и|і|о|у|е|ю|я|ь)$/u, "");
-  if (stripped.length >= 4) {
-    variants.add(stripped);
-  }
-  return Array.from(variants);
+function matchesWordStem(combinedLower, word) {
+  return expandWordStems(word).some((v) => combinedLower.includes(v));
 }
-function matchesQuery(rec, q, brandHints) {
-  const trimmed = q.trim().toLowerCase();
-  if (!trimmed) return true;
-  const normQ = normalizeSearchToken(trimmed);
+function matchesPreparedQuery(rec, prepared, brandHints) {
   const fields = [rec.sku, rec.oem, rec.brand, rec.title, rec.description, ...rec.compatibility];
   const combinedLower = fields.join(" ").toLowerCase();
-  if (combinedLower.includes(trimmed)) return true;
-  const normSku = normalizeSearchToken(rec.sku);
-  const normOem = normalizeSearchToken(rec.oem);
-  if (normQ.length >= 3 && (normSku.includes(normQ) || normOem.includes(normQ))) {
-    return true;
+  if (prepared.isOemArticle) {
+    const normArt = normalizeSearchToken(prepared.pureArticle);
+    const normSku2 = normalizeSearchToken(rec.sku);
+    const normOem2 = normalizeSearchToken(rec.oem);
+    if (normArt.length >= 3 && (normSku2.includes(normArt) || normOem2.includes(normArt))) {
+      return true;
+    }
+    return combinedLower.includes(prepared.pureArticle.toLowerCase());
   }
-  const rawWords = trimmed.split(/\s+/).filter((w) => w.length >= 2);
-  if (rawWords.length > 0) {
-    const allMatch = rawWords.every(
-      (w) => expandQueryWordVariants(w).some((v) => combinedLower.includes(v))
-    );
-    if (allMatch) return true;
-  }
-  if (brandHints.length > 0) {
+  if (prepared.partKeywords.length === 0 && brandHints.length > 0) {
     return brandHints.some((b) => combinedLower.includes(b.toLowerCase()));
   }
-  return false;
+  const normPart = normalizeSearchToken(prepared.cleanedPartQuery);
+  const normSku = normalizeSearchToken(rec.sku);
+  const normOem = normalizeSearchToken(rec.oem);
+  const partSkuHit = normPart.length >= 3 && (normSku.includes(normPart) || normOem.includes(normPart));
+  const allPartKeywordsMatch = prepared.partKeywords.length === 0 || partSkuHit || prepared.partKeywords.every((w) => matchesWordStem(combinedLower, w));
+  if (!allPartKeywordsMatch) {
+    return false;
+  }
+  if (prepared.vehicleKeywords.length > 0) {
+    return prepared.vehicleKeywords.some((vt) => combinedLower.includes(vt.toLowerCase()));
+  }
+  return true;
 }
 function dedupeKey(rec) {
   return `${normalizeSearchToken(rec.oem)}|${normalizeSearchToken(rec.sku)}`;
 }
-async function getSupplierPool(query) {
+async function getSupplierPool(params) {
   const db = getDb();
   const pool = [];
   if (db.autotechnicsItems.length > 0) {
     pool.push(...db.autotechnicsItems.filter((r) => r.stock > 0 && r.wholesalePrice > 0));
   }
+  const candidateQueries = params.candidateQueries && params.candidateQueries.length > 0 ? params.candidateQueries : [params.query];
+  const primaryQuery = (candidateQueries[0] || params.query || "").trim();
   const liveRequests = [];
-  if (query.trim().length >= 3 && db.uniqueTradeMode === "live" && db.uniqueTradeApiKey) {
+  if (primaryQuery.length >= 3 && db.uniqueTradeMode === "live" && db.uniqueTradeApiKey) {
     liveRequests.push(
       queryUniqueTradeApi({
         apiUrl: db.uniqueTradeApiUrl || UTR_BASE,
         login: db.uniqueTradeLogin,
         apiKey: db.uniqueTradeApiKey,
         mode: db.uniqueTradeMode,
-        query
+        query: primaryQuery,
+        candidateQueries,
+        isOemArticle: params.isOemArticle
       }).catch(() => [])
     );
   }
-  if (query.trim().length >= 3 && db.autonovaLogin && db.autonovaPassword) {
+  if (primaryQuery.length >= 3 && db.autonovaLogin && db.autonovaPassword) {
     liveRequests.push(
       queryAutonovaApi({
         authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
@@ -3377,7 +3917,9 @@ async function getSupplierPool(query) {
         login: db.autonovaLogin,
         password: db.autonovaPassword,
         clientId: db.autonovaClientId,
-        query
+        query: primaryQuery,
+        candidateQueries,
+        isOemArticle: params.isOemArticle
       }).catch(() => [])
     );
   }
@@ -3407,24 +3949,29 @@ async function searchCatalog(options) {
   const categoryId = options.categoryId && options.categoryId !== "all" ? options.categoryId : null;
   const activeGroup = options.group && options.group !== "all" && WAREHOUSE_GROUP_ORDER.includes(options.group) ? options.group : null;
   let vinInfo = null;
-  let effectiveQuery = query;
   let brandHints = [];
   const isPureVinQuery = Boolean(query && isLikelyVin(query));
   if (isPureVinQuery) {
     vinInfo = await decodeVinAsync(query);
     if (vinInfo.valid && vinInfo.brandsMatched.length > 0) {
       brandHints = vinInfo.brandsMatched;
-      effectiveQuery = vinInfo.brandsMatched[0];
-    } else {
-      effectiveQuery = "";
     }
   }
+  const prepared = prepareCatalogSearch({
+    query: isPureVinQuery ? "" : query,
+    vehicleMake: isPureVinQuery ? "" : options.vehicleMake,
+    vehicleModel: isPureVinQuery ? "" : options.vehicleModel
+  });
   const matchesFilter = (rec) => {
     if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) return false;
     if (categoryId && rec.categoryId !== categoryId) return false;
     if (!query) return true;
-    if (isPureVinQuery && brandHints.length === 0) return true;
-    return matchesQuery(rec, isPureVinQuery ? effectiveQuery : query, brandHints);
+    if (isPureVinQuery) {
+      if (brandHints.length === 0) return true;
+      const combined = [rec.sku, rec.oem, rec.brand, rec.title, rec.description, ...rec.compatibility].join(" ").toLowerCase();
+      return brandHints.some((b) => combined.includes(b.toLowerCase()));
+    }
+    return matchesPreparedQuery(rec, prepared, brandHints);
   };
   let warehouseMatches = db.warehouseItems.filter(
     (rec) => rec.stock > 0 && calculateRetailPrice(rec, db.markupPercent) > 0 && matchesFilter(rec)
@@ -3442,16 +3989,21 @@ async function searchCatalog(options) {
   }
   const coveredKeys = new Set(warehouseMatches.map(dedupeKey));
   const usedIds = new Set(warehouseMatches.map((r) => r.id));
-  const supplierSearchQuery = query || (categoryId ? CATEGORY_SUPPLIER_SEED[categoryId] : "");
-  const normalizedSupplierQuery = supplierSearchQuery.toLowerCase() === "led-\u043B\u0430\u043C\u043F\u0438" ? "LED" : supplierSearchQuery.toLowerCase() === "3d-\u0434\u0435\u0442\u0430\u043B\u044C" ? "3D" : supplierSearchQuery;
+  const seedQuery = categoryId ? CATEGORY_SUPPLIER_SEED[categoryId] : "";
+  const supplierCandidates = prepared.supplierQueries.length > 0 ? prepared.supplierQueries : seedQuery ? [seedQuery] : [];
+  const primarySupplierQuery = supplierCandidates[0] || "";
   await syncStoreSettingsFromSheetIfNeeded().catch(() => {
   });
-  const supplierPool = await getSupplierPool(normalizedSupplierQuery);
+  const supplierPool = await getSupplierPool({
+    query: primarySupplierQuery,
+    candidateQueries: supplierCandidates,
+    isOemArticle: prepared.isOemArticle
+  });
   const supplierByKey = /* @__PURE__ */ new Map();
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
-    const isDirectUtrMatch = Boolean(query) && rec.id.startsWith("utr-");
-    if (isDirectUtrMatch) {
+    const isDirectLiveMatch = Boolean(query) && (rec.id.startsWith("utr-") || rec.id.startsWith("autonova-"));
+    if (isDirectLiveMatch) {
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
     } else if (!matchesFilter(rec)) {
@@ -4014,6 +4566,8 @@ async function handler(req, res) {
       let rawQuery = "";
       let rawCat = "all";
       let rawGroup = "all";
+      let rawMake = "";
+      let rawModel = "";
       if (method === "POST") {
         const bodyResult = await readJsonBody(req);
         if (!bodyResult.ok) {
@@ -4024,15 +4578,25 @@ async function handler(req, res) {
         rawQuery = typeof b.query === "string" && b.query || typeof b.q === "string" && b.q || typeof b.article === "string" && b.article || typeof b.vin === "string" && b.vin || "";
         rawCat = typeof b.category === "string" ? b.category : "all";
         rawGroup = typeof b.group === "string" ? b.group : "all";
+        rawMake = typeof b.make === "string" && b.make || typeof b.vehicleMake === "string" && b.vehicleMake || "";
+        rawModel = typeof b.model === "string" && b.model || typeof b.vehicleModel === "string" && b.vehicleModel || "";
       } else {
         rawQuery = getQueryString(req, url, "q") || getQueryString(req, url, "query") || getQueryString(req, url, "article") || getQueryString(req, url, "vin") || "";
         rawCat = getQueryString(req, url, "category") || "all";
         rawGroup = getQueryString(req, url, "group") || "all";
+        rawMake = getQueryString(req, url, "make") || getQueryString(req, url, "vehicleMake") || "";
+        rawModel = getQueryString(req, url, "model") || getQueryString(req, url, "vehicleModel") || "";
       }
       const q = rawQuery.slice(0, 120);
       const validCat = CATEGORIES.some((c) => c.id === rawCat) ? rawCat : rawCat === "all" ? "all" : CATEGORIES.find((c) => c.slug === rawCat)?.id ?? "all";
       const validGroup = rawGroup !== "all" && WAREHOUSE_GROUP_ORDER.includes(rawGroup) ? rawGroup : "all";
-      const result = await searchCatalog({ query: q, categoryId: validCat, group: validGroup });
+      const result = await searchCatalog({
+        query: q,
+        categoryId: validCat,
+        group: validGroup,
+        vehicleMake: rawMake.slice(0, 60),
+        vehicleModel: rawModel.slice(0, 60)
+      });
       sendJson(res, 200, { success: true, ...result });
       return;
     }

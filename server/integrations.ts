@@ -1,5 +1,6 @@
 import net from 'node:net';
 import type { CategoryId, PartSource } from '../src/types';
+import { extractPureArticle, isOemArticleQuery, stripQueryNoise } from './searchQuery';
 
 export interface InventoryRecord {
   id: string;
@@ -1279,14 +1280,18 @@ function mapUtrRow(row: Record<string, unknown>, idx: number): InventoryRecord |
   };
 }
 
-function buildUtrEndpoints(_parsedUrl: URL, articleToken: string): {
+function buildUtrEndpoints(
+  _parsedUrl: URL,
+  searchTerm: string,
+  isOemArticle = true
+): {
   origin: string;
   loginUrls: string[];
   postSearchUrl: string;
   getSearchUrls: string[];
 } {
   const origin = UTR_ORIGIN;
-  const enc = encodeURIComponent(articleToken);
+  const enc = encodeURIComponent(searchTerm);
 
   const loginUrls = [
     `${UTR_ORIGIN}/api/login_check?browser_fingerprint=${encodeURIComponent(UTR_BROWSER_FINGERPRINT)}`,
@@ -1295,12 +1300,19 @@ function buildUtrEndpoints(_parsedUrl: URL, articleToken: string): {
 
   const postSearchUrl = `${UTR_ORIGIN}/api/search`;
 
-  const getSearchUrls = [
-    `${UTR_ORIGIN}/api/search/${enc}`,
-    `${UTR_ORIGIN}/api/search/${enc}?info=1`,
-    `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
-    `${UTR_ORIGIN}/api/wares?article=${enc}`,
-  ];
+  const getSearchUrls = isOemArticle
+    ? [
+        `${UTR_ORIGIN}/api/search/${enc}`,
+        `${UTR_ORIGIN}/api/search/${enc}?info=1`,
+        `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
+        `${UTR_ORIGIN}/api/wares?article=${enc}`,
+      ]
+    : [
+        `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
+        `${UTR_ORIGIN}/api/search?query=${enc}`,
+        `${UTR_ORIGIN}/api/search/${enc}`,
+        `${UTR_ORIGIN}/api/search/${enc}?info=1`,
+      ];
 
   return { origin, loginUrls, postSearchUrl, getSearchUrls };
 }
@@ -1380,7 +1392,8 @@ async function executeUtrArticleSearch(
   postSearchUrl: string,
   getSearchUrls: string[],
   bearer: string,
-  articleToken: string
+  searchTerm: string,
+  isOemArticle = true
 ): Promise<{
   ok: boolean;
   endpointUsed?: string;
@@ -1399,16 +1412,33 @@ async function executeUtrArticleSearch(
   let lastEndpoint = '';
 
   // 1) Primary CRM STO method: POST https://order24-api.utr.ua/api/search
-  const postBodies: Array<Record<string, unknown>> = [
-    {
-      query: articleToken,
-      article: articleToken,
-      searches: [{ article: articleToken }],
-    },
-    {
-      article: articleToken,
-    },
-  ];
+  // For OEM articles keep pure article token; for Ukrainian text queries send clean space-separated keywords (without "для", "(2012)", "· Електро").
+  const postBodies: Array<Record<string, unknown>> = isOemArticle
+    ? [
+        {
+          query: searchTerm,
+          article: searchTerm,
+          searches: [{ article: searchTerm }],
+        },
+        {
+          article: searchTerm,
+        },
+      ]
+    : [
+        {
+          query: searchTerm,
+          searches: [{ article: searchTerm }],
+        },
+        {
+          query: searchTerm,
+        },
+        {
+          search: searchTerm,
+        },
+        {
+          article: searchTerm,
+        },
+      ];
 
   for (const body of postBodies) {
     const controller = new AbortController();
@@ -1599,17 +1629,45 @@ export async function queryUniqueTradeApi(params: {
   apiKey: string;
   mode: 'demo' | 'live';
   query: string;
+  candidateQueries?: string[];
+  isOemArticle?: boolean;
 }): Promise<InventoryRecord[]> {
   if (params.mode !== 'live' || !params.apiKey) return [];
-  const rawQuery = params.query.trim();
-  if (rawQuery.length < 3) return [];
 
   const targetUrlStr = normalizeUtrBaseUrl(params.apiUrl);
   const check = validateExternalUrl(targetUrlStr);
   if (!check.ok) return [];
 
-  const articleToken = rawQuery.replace(/\s+/g, '');
-  const { origin, loginUrls, postSearchUrl, getSearchUrls } = buildUtrEndpoints(check.url, articleToken);
+  const rawCandidates =
+    params.candidateQueries && params.candidateQueries.length > 0
+      ? params.candidateQueries
+      : [params.query];
+
+  const isArticle =
+    params.isOemArticle !== undefined
+      ? params.isOemArticle
+      : isOemArticleQuery(params.query);
+
+  const normalizedCandidates: string[] = [];
+  for (const cand of rawCandidates) {
+    const cleaned = isArticle
+      ? extractPureArticle(cand)
+      : stripQueryNoise(cand)
+          .replace(/(?:^|\s)(?:для|for)(?=\s|$)/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+    if (cleaned.length < 3) continue;
+    if (!normalizedCandidates.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+      normalizedCandidates.push(cleaned);
+    }
+  }
+  if (normalizedCandidates.length === 0) return [];
+
+  const { origin, loginUrls, postSearchUrl } = buildUtrEndpoints(
+    check.url,
+    normalizedCandidates[0],
+    isArticle
+  );
 
   let bearer = params.apiKey.trim();
   if (params.login.trim()) {
@@ -1625,11 +1683,24 @@ export async function queryUniqueTradeApi(params: {
     }
   }
 
-  const searchRes = await executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken);
-  if (searchRes.items.length === 0 && params.login.trim()) {
+  for (const searchTerm of normalizedCandidates) {
+    const { getSearchUrls } = buildUtrEndpoints(check.url, searchTerm, isArticle);
+    const searchRes = await executeUtrArticleSearch(
+      postSearchUrl,
+      getSearchUrls,
+      bearer,
+      searchTerm,
+      isArticle
+    );
+    if (searchRes.items.length > 0) {
+      return searchRes.items;
+    }
+  }
+
+  if (params.login.trim()) {
     UTR_TOKEN_CACHE.delete(`${origin}|${params.login.trim().toLowerCase()}`);
   }
-  return searchRes.items;
+  return [];
 }
 
 function mapAutonovaRow(
@@ -2020,10 +2091,35 @@ export async function queryAutonovaApi(params: {
   password: string;
   clientId: string;
   query: string;
+  candidateQueries?: string[];
+  isOemArticle?: boolean;
 }): Promise<InventoryRecord[]> {
   if (!params.login || !params.password) return [];
-  const rawQuery = params.query.trim();
-  if (rawQuery.length < 3) return [];
+
+  const rawCandidates =
+    params.candidateQueries && params.candidateQueries.length > 0
+      ? params.candidateQueries
+      : [params.query];
+
+  const isArticle =
+    params.isOemArticle !== undefined
+      ? params.isOemArticle
+      : isOemArticleQuery(params.query);
+
+  const normalizedCandidates: string[] = [];
+  for (const cand of rawCandidates) {
+    const cleaned = isArticle
+      ? extractPureArticle(cand)
+      : stripQueryNoise(cand)
+          .replace(/(?:^|\s)(?:для|for)(?=\s|$)/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+    if (cleaned.length < 3) continue;
+    if (!normalizedCandidates.some((c) => c.toLowerCase() === cleaned.toLowerCase())) {
+      normalizedCandidates.push(cleaned);
+    }
+  }
+  if (normalizedCandidates.length === 0) return [];
 
   const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
   const catalogCheck = validateExternalUrl(baseUrl);
@@ -2037,24 +2133,54 @@ export async function queryAutonovaApi(params: {
     clientId: params.clientId,
   });
 
-  const articleToken = rawQuery.replace(/\s+/g, '');
-  const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
-
   let rawRows: Array<Record<string, unknown>> = [];
-  try {
-    const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6000);
-    rawRows = collectUtrRows(payload);
-    if (rawRows.length === 0) rawRows = normalizeRows(payload);
-  } catch {
-    // Fallback query-string search
+  let matchedTokenForImageCache = '';
+
+  if (isArticle) {
+    const articleToken = normalizedCandidates[0];
+    const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
     try {
-      const target = new URL(catalogCheck.url.toString());
-      target.searchParams.set('q', rawQuery);
-      if (params.clientId) target.searchParams.set('clientId', params.clientId);
-      const payload = await fetchJsonWithTimeout(target.toString(), headers, 5000);
-      rawRows = normalizeRows(payload);
+      const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6000);
+      rawRows = collectUtrRows(payload);
+      if (rawRows.length === 0) rawRows = normalizeRows(payload);
+      if (rawRows.length > 0) matchedTokenForImageCache = articleToken;
     } catch {
-      return [];
+      // Fallback query-string search
+      try {
+        const target = new URL(catalogCheck.url.toString());
+        target.searchParams.set('q', articleToken);
+        if (params.clientId) target.searchParams.set('clientId', params.clientId);
+        const payload = await fetchJsonWithTimeout(target.toString(), headers, 5000);
+        rawRows = normalizeRows(payload);
+      } catch {
+        return [];
+      }
+    }
+  } else {
+    // Text / Ukrainian name search: keep spaces and try clean text endpoints across candidate queries
+    for (const candidate of normalizedCandidates) {
+      const enc = encodeURIComponent(candidate);
+      const qTarget = new URL(catalogCheck.url.toString());
+      qTarget.searchParams.set('q', candidate);
+      if (params.clientId) qTarget.searchParams.set('clientId', params.clientId);
+
+      const textEndpoints = [
+        `${baseUrl}/wares/search?query=${enc}`,
+        `${baseUrl}/wares?search=${enc}`,
+        qTarget.toString(),
+      ];
+
+      for (const endpoint of textEndpoints) {
+        try {
+          const payload = await fetchJsonWithTimeout(endpoint, headers, 5000);
+          const rows = collectUtrRows(payload);
+          rawRows = rows.length > 0 ? rows : normalizeRows(payload);
+          if (rawRows.length > 0) break;
+        } catch {
+          // Try next endpoint / fallback query
+        }
+      }
+      if (rawRows.length > 0) break;
     }
   }
 
@@ -2062,31 +2188,33 @@ export async function queryAutonovaApi(params: {
 
   // Cache Autonova-D article images immediately (even for catalog rows without warehouse stock!)
   const andOrigin = 'https://' + 'api.autonovad.ua';
-  const normQuery = normalizeArticleCacheKey(articleToken);
-  if (normQuery) {
-    const cachedImageRows: Array<{ brand: string; image: string }> = [];
-    for (const r of rawRows) {
-      const rowBrand =
-        (typeof r.ProducerName === 'string' && r.ProducerName.trim()) ||
-        (typeof r.producerName === 'string' && r.producerName.trim()) ||
-        (typeof r.brand === 'string' && r.brand.trim()) ||
-        (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : '') ||
-        '';
-      const found =
-        extractAndNormalizeSupplierImage(
-          [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
-          andOrigin
-        ) || findDeepImageUrl(r, andOrigin);
-      if (found) {
-        cachedImageRows.push({ brand: rowBrand, image: found });
+  if (matchedTokenForImageCache) {
+    const normQuery = normalizeArticleCacheKey(matchedTokenForImageCache);
+    if (normQuery) {
+      const cachedImageRows: Array<{ brand: string; image: string }> = [];
+      for (const r of rawRows) {
+        const rowBrand =
+          (typeof r.ProducerName === 'string' && r.ProducerName.trim()) ||
+          (typeof r.producerName === 'string' && r.producerName.trim()) ||
+          (typeof r.brand === 'string' && r.brand.trim()) ||
+          (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : '') ||
+          '';
+        const found =
+          extractAndNormalizeSupplierImage(
+            [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+            andOrigin
+          ) || findDeepImageUrl(r, andOrigin);
+        if (found) {
+          cachedImageRows.push({ brand: rowBrand, image: found });
+        }
       }
+      AUTONOVA_ARTICLE_ROWS_CACHE.set(normQuery, {
+        rows: cachedImageRows,
+        expiresAt:
+          Date.now() +
+          (cachedImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS),
+      });
     }
-    AUTONOVA_ARTICLE_ROWS_CACHE.set(normQuery, {
-      rows: cachedImageRows,
-      expiresAt:
-        Date.now() +
-        (cachedImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS),
-    });
   }
 
   // Fetch client-specific prices when clientId is configured (cap parallel requests at 8)

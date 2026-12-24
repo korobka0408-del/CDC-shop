@@ -231,7 +231,11 @@ export default function App() {
   const vinInputRef = useRef<HTMLInputElement>(null);
   const stickyVinInputRef = useRef<HTMLInputElement>(null);
   const lastDecodedVinRef = useRef<string>('');
+  const activeVinRef = useRef<ActiveVinVehicle | null>(activeVin);
+  const selectedCarRef = useRef<SelectedCar | null>(selectedCar);
   const toastTimerRef = useRef<number | null>(null);
+  activeVinRef.current = activeVin;
+  selectedCarRef.current = selectedCar;
 
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
 
@@ -367,14 +371,28 @@ export default function App() {
     setVinError(null);
   }, []);
 
+  const isClientOemArticle = useCallback((raw: string): boolean => {
+    const cleaned = raw.trim().replace(/^[«»"']+|[«»"']+$/g, '').trim();
+    if (!cleaned || /[а-яіїєґёыэъ]/i.test(cleaned) || !/\d/.test(cleaned)) return false;
+    if (!/^[A-Za-z0-9][A-Za-z0-9\-_./\s]*$/.test(cleaned)) return false;
+    const compact = cleaned.replace(/[\s\-_./]+/g, '');
+    if (compact.length < 3 || compact.length > 28) return false;
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    return words.length === 1 || (words.length <= 4 && words.every((w) => /^[A-Za-z0-9\-_./]{1,6}$/.test(w)));
+  }, []);
+
   const fetchSearch = useCallback(
     async (
       q: string,
       category: CategoryId | 'all',
       group: WarehouseGroupId | 'all' = 'all',
-      options?: { preserveVin?: boolean }
+      options?: {
+        preserveVin?: boolean;
+        vehicle?: { make?: string; model?: string } | null;
+      }
     ) => {
-      const isVinSearch = isValidVinInput(q);
+      const trimmedQ = q.trim();
+      const isVinSearch = isValidVinInput(trimmedQ);
       if (isVinSearch) {
         setVinDecoding(true);
         setVinError(null);
@@ -385,36 +403,60 @@ export default function App() {
         setVinInfo(null);
         setVinError(null);
       }
+
+      // Resolve vehicle make/model ONLY (never year or "· Електро") for text queries
+      const isArticleQuery = isClientOemArticle(trimmedQ);
+      let activeVehicle: { make?: string; model?: string } | null = null;
+      if (!isVinSearch && !isArticleQuery && trimmedQ) {
+        if (options?.vehicle !== undefined) {
+          activeVehicle = options.vehicle;
+        } else if (options?.preserveVin && activeVinRef.current?.make) {
+          activeVehicle = {
+            make: activeVinRef.current.make,
+            model: activeVinRef.current.model,
+          };
+        } else if (selectedCarRef.current?.make) {
+          activeVehicle = {
+            make: selectedCarRef.current.make,
+            model: selectedCarRef.current.model,
+          };
+        }
+      }
+
       setLoading(true);
       setSearchError(null);
       try {
         const params = new URLSearchParams();
-        if (q.trim()) params.set('q', q.trim());
+        if (trimmedQ) params.set('q', trimmedQ);
         if (category !== 'all') params.set('category', category);
         if (group !== 'all') params.set('group', group);
+        if (activeVehicle?.make?.trim()) params.set('make', activeVehicle.make.trim());
+        if (activeVehicle?.model?.trim()) params.set('model', activeVehicle.model.trim());
         const res = await fetch(`/api/search?${params.toString()}`);
         if (!res.ok) throw new Error('search_failed');
         const data = await res.json();
         setProducts((data.items || []) as PublicProduct[]);
-      const decoded = (data.vinInfo || null) as VinDecodeResult | null;
-      if (isVinSearch) {
-        setVinInfo(decoded);
-        if (decoded && decoded.valid) {
-          const vehicle = vinInfoToActiveVehicle(decoded);
-          if (vehicle) {
-            lastDecodedVinRef.current = vehicle.vin;
-            setActiveVin(vehicle);
-            setVinError(null);
+        const decoded = (data.vinInfo || null) as VinDecodeResult | null;
+        if (isVinSearch) {
+          setVinInfo(decoded);
+          if (decoded && decoded.valid) {
+            const vehicle = vinInfoToActiveVehicle(decoded);
+            if (vehicle) {
+              lastDecodedVinRef.current = vehicle.vin;
+              setActiveVin(vehicle);
+              setVinError(null);
+            }
           }
         }
+      } catch {
+        setSearchError('Не вдалося завантажити результати пошуку. Спробуйте оновити сторінку.');
+      } finally {
+        setLoading(false);
+        if (isVinSearch) setVinDecoding(false);
       }
-    } catch {
-      setSearchError('Не вдалося завантажити результати пошуку. Спробуйте оновити сторінку.');
-    } finally {
-      setLoading(false);
-      if (isVinSearch) setVinDecoding(false);
-    }
-  }, []);
+    },
+    [isClientOemArticle]
+  );
 
   const handleDecodeVin = useCallback(async (rawVin: string) => {
     const clean = normalizeVinInput(rawVin);
@@ -594,20 +636,34 @@ export default function App() {
       if (isAdminRoute) {
         navigate('/');
       }
+      const isArticle = isClientOemArticle(trimmedPart);
       setActiveHeading(
         trimmedPart
-          ? `«${trimmedPart}» для ${formatSelectedCarLabel(car)}`
+          ? isArticle
+            ? `Результати пошуку «${trimmedPart}»`
+            : `«${trimmedPart}» для ${formatSelectedCarLabel(car)}`
           : `Підбір для ${formatSelectedCarLabel(car)}`
       );
       setActiveQuickChips(null);
       setSelectedCategory('all');
       setSelectedGroup('all');
       setSearchQuery(trimmedPart);
-      fetchSearch(trimmedPart, 'all', 'all', { preserveVin: false });
+      fetchSearch(trimmedPart, 'all', 'all', {
+        preserveVin: false,
+        vehicle: isArticle ? null : { make: car.make, model: car.model },
+      });
       showToast(`Обрано авто: ${formatSelectedCarLabel(car)}`);
       scrollToCatalogResults();
     },
-    [recordSearchHistory, isAdminRoute, navigate, fetchSearch, showToast, scrollToCatalogResults]
+    [
+      recordSearchHistory,
+      isAdminRoute,
+      navigate,
+      isClientOemArticle,
+      fetchSearch,
+      showToast,
+      scrollToCatalogResults,
+    ]
   );
 
   const handleClearCar = useCallback(() => {
