@@ -10,6 +10,7 @@ import {
   parseAutotechnicsCsv,
   pushToStoreSheet,
   saveSettingsToStoreSheet,
+  sendTelegramAdminNotification,
   syncWarehouseFromAppsScript,
   testUniqueTradeConnection,
   validateExternalUrl,
@@ -35,6 +36,7 @@ import {
   loginCustomer,
   loginOrRegisterGoogleCustomer,
   registerCustomer,
+  resolveTelegramCredentials,
   saveDb,
   searchCatalog,
   setWarehouseItemPhoto,
@@ -554,6 +556,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         if (typeof body.googleOAuthClientId === 'string') {
           db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
         }
+        if (typeof body.telegramBotToken === 'string' && body.telegramBotToken.trim() !== '') {
+          db.telegramBotToken = body.telegramBotToken.trim().slice(0, 200);
+        } else if (body.clearTelegramToken === true) {
+          db.telegramBotToken = '';
+        }
+        if (typeof body.telegramChatId === 'string') {
+          db.telegramChatId = body.telegramChatId.trim().slice(0, 200);
+        }
         if (typeof body.laximoApiUrl === 'string') {
           const trimmed = body.laximoApiUrl.trim();
           if (trimmed) {
@@ -653,6 +663,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 workHours: db.storefront.workHours,
                 markupPercent: db.markupPercent,
                 googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
+                telegramChatId: (db.telegramChatId || '').trim(),
                 productPhotos: getSheetSafeProductPhotos(),
               },
             }).catch(() => ({ ok: false as const })),
@@ -721,6 +732,61 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 stock: sample.stock,
               }
             : null,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/test-telegram') {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { ok: false, error: bodyResult.error });
+          return;
+        }
+        const b = bodyResult.data;
+        const saved = resolveTelegramCredentials();
+        const botToken =
+          typeof b.botToken === 'string' && b.botToken.trim() ? b.botToken.trim() : saved.botToken;
+        const chatId =
+          typeof b.chatId === 'string' && b.chatId.trim() ? b.chatId.trim() : saved.chatId;
+
+        if (!botToken) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Введіть Telegram Bot Token або збережіть його спочатку.',
+          });
+          return;
+        }
+        if (!chatId) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Введіть Telegram Chat ID (наприклад, -5377721016).',
+          });
+          return;
+        }
+
+        const result = await sendTelegramAdminNotification(
+          [
+            '✅ Тестове повідомлення від Car Dream Custom (CDC)',
+            `👤 Перевірив: ${admin.displayName || 'Адміністратор'}`,
+            `🕒 Час: ${new Date().toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv' })}`,
+            'Сповіщення про нові замовлення та записи на СТО підключено успішно!',
+          ],
+          { botToken, chatId, timeoutMs: 6500 }
+        );
+
+        if (!result.ok) {
+          sendJson(res, result.skipped ? 400 : 502, {
+            ok: false,
+            error: result.error || 'Не вдалося надіслати тестове повідомлення в Telegram.',
+          });
+          return;
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          sentCount: result.sentCount || 1,
+          failedCount: result.failedCount || 0,
+          ...(result.error ? { warning: result.error } : {}),
         });
         return;
       }

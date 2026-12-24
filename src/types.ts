@@ -296,6 +296,9 @@ export interface AdminSettingsResponse {
   laximoHasKey: boolean;
   laximoKeyMasked: string;
   googleOAuthClientId: string;
+  telegramHasToken: boolean;
+  telegramTokenMasked: string;
+  telegramChatId: string;
   storefront: StorefrontConfig;
   currentAdminAccount: AdminAccountPublic;
   customersCount: number;

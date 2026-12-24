@@ -93,6 +93,9 @@ export function AdminView({
   const [laximoApiUrl, setLaximoApiUrl] = useState('');
   const [laximoApiKey, setLaximoApiKey] = useState('');
   const [googleOAuthClientId, setGoogleOAuthClientId] = useState('');
+  const [telegramBotToken, setTelegramBotToken] = useState('');
+  const [showTelegramToken, setShowTelegramToken] = useState(false);
+  const [telegramChatId, setTelegramChatId] = useState('');
   const [storefrontDraft, setStorefrontDraft] = useState<StorefrontConfig | null>(null);
 
   // Isolated self-service admin account editing (current session user only)
@@ -109,6 +112,8 @@ export function AdminView({
   const [testingSheet, setTestingSheet] = useState(false);
   const [testingUtr, setTestingUtr] = useState(false);
   const [utrTestResult, setUtrTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+  const [telegramTestResult, setTelegramTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -180,7 +185,14 @@ export function AdminView({
         }
       })();
       setGoogleOAuthClientId((s.googleOAuthClientId || '').trim() || cachedClientId);
+      setTelegramBotToken('');
+      setShowTelegramToken(false);
       const cachedSf = readCachedStorefront();
+      const cachedTgChatId =
+        cachedSf && typeof (cachedSf as { telegramChatId?: unknown }).telegramChatId === 'string'
+          ? String((cachedSf as { telegramChatId?: string }).telegramChatId || '').trim()
+          : '';
+      setTelegramChatId((s.telegramChatId || '').trim() || cachedTgChatId);
       const serverLogo = (s.storefront.logoUrl || '').trim();
       const preservedLogo =
         serverLogo || (!logoClearedRef.current ? readCachedLogoUrl() : '');
@@ -370,6 +382,8 @@ export function AdminView({
           laximoApiUrl: laximoApiUrl.trim(),
           laximoApiKey: laximoApiKey.trim() || undefined,
           googleOAuthClientId: googleOAuthClientId.trim(),
+          telegramBotToken: telegramBotToken.trim() || undefined,
+          telegramChatId: telegramChatId.trim(),
           storefront: storefrontDraft,
         }),
       });
@@ -387,8 +401,15 @@ export function AdminView({
         ...storefrontDraft,
         logoUrl: effectiveLogo,
       };
+      const nextTelegramChatId = (telegramChatId.trim() || nextSettings.telegramChatId || '').trim();
       try {
-        localStorage.setItem('cdc_shop_settings', JSON.stringify(effectiveStorefront));
+        localStorage.setItem(
+          'cdc_shop_settings',
+          JSON.stringify({
+            ...effectiveStorefront,
+            telegramChatId: nextTelegramChatId,
+          })
+        );
       } catch {
         // Ignore storage quota errors
       }
@@ -396,6 +417,7 @@ export function AdminView({
       hydrateSettings({
         ...nextSettings,
         googleOAuthClientId: nextClientId,
+        telegramChatId: nextTelegramChatId,
         storefront: effectiveStorefront,
       });
       onGoogleOAuthClientIdUpdated(nextClientId);
@@ -523,14 +545,56 @@ export function AdminView({
     }
   };
 
-  const handleClearKey = async (provider: 'uniqueTrade' | 'autonova' | 'laximo') => {
+  const handleTestTelegram = async () => {
+    if (!token) return;
+    setTelegramTestResult(null);
+    setTestingTelegram(true);
+    try {
+      const res = await fetch('/api/admin/test-telegram', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          botToken: telegramBotToken.trim() || undefined,
+          chatId: telegramChatId.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setTelegramTestResult({
+          ok: false,
+          text: data.error || 'Не вдалося надіслати тестове повідомлення в Telegram.',
+        });
+        return;
+      }
+      const count = typeof data.sentCount === 'number' ? data.sentCount : 1;
+      const warning = typeof data.warning === 'string' && data.warning ? ` (увага: ${data.warning})` : '';
+      setTelegramTestResult({
+        ok: true,
+        text: `Успішно! Тестове повідомлення надіслано в ${count} ${count === 1 ? 'чат' : 'чати'}${warning}.`,
+      });
+    } catch {
+      setTelegramTestResult({
+        ok: false,
+        text: 'Помилка зʼєднання із сервером під час тесту Telegram.',
+      });
+    } finally {
+      setTestingTelegram(false);
+    }
+  };
+
+  const handleClearKey = async (provider: 'uniqueTrade' | 'autonova' | 'laximo' | 'telegram') => {
     if (!token) return;
     const payload =
       provider === 'uniqueTrade'
         ? { clearUniqueTradeKey: true }
         : provider === 'autonova'
           ? { clearAutonovaPassword: true }
-          : { clearLaximoKey: true };
+          : provider === 'laximo'
+            ? { clearLaximoKey: true }
+            : { clearTelegramToken: true };
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: {
@@ -549,7 +613,9 @@ export function AdminView({
             ? 'API-ключ Юнік Трейд видалено.'
             : provider === 'autonova'
               ? 'Пароль АвтоНова-Д видалено.'
-              : 'API-ключ Laximo / Parts-Catalogs видалено.',
+              : provider === 'laximo'
+                ? 'API-ключ Laximo / Parts-Catalogs видалено.'
+                : 'Telegram Bot Token видалено.',
       });
     }
   };
@@ -1219,6 +1285,116 @@ export function AdminView({
                   className="w-full px-3.5 py-2.5 text-sm font-mono border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                 />
               </div>
+            </section>
+
+            {/* Telegram Notifications */}
+            <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-bold text-[#111827]">
+                    Telegram-сповіщення про замовлення та запис на СТО
+                  </h2>
+                  <p className="text-sm text-[#5B6472] mt-0.5">
+                    Миттєві повідомлення у ваш Telegram-бот або спільну групу при кожному новому замовленні з Кошика та заявці «Записатися на СТО (м. Черкаси)». Токен зберігається на сервері та в Google Таблиці магазину (аркуш «Налаштування»).
+                  </p>
+                </div>
+                {settings?.telegramHasToken && (
+                  <button
+                    type="button"
+                    onClick={() => handleClearKey('telegram')}
+                    className="text-xs text-[#B91C1C] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Очистити токен
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="telegram-bot-token"
+                    className="block text-sm font-semibold text-[#111827] mb-1.5"
+                  >
+                    Telegram Bot Token
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="telegram-bot-token"
+                      type={showTelegramToken ? 'text' : 'password'}
+                      value={telegramBotToken}
+                      onChange={(e) => setTelegramBotToken(e.target.value)}
+                      autoComplete="off"
+                      placeholder={
+                        settings?.telegramHasToken
+                          ? `Збережено: ${settings.telegramTokenMasked}`
+                          : '123456789:AAHxxxxxxxxxxxxxxxxxxxxx'
+                      }
+                      className="w-full pl-3.5 pr-10 py-2.5 text-sm font-mono border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTelegramToken((prev) => !prev)}
+                      aria-label={showTelegramToken ? 'Приховати токен' : 'Показати токен'}
+                      title={showTelegramToken ? 'Приховати токен' : 'Показати токен'}
+                      className="absolute inset-y-0 right-0 px-3 flex items-center text-[#64748B] hover:text-[#111827] cursor-pointer"
+                    >
+                      {showTelegramToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <p className="text-xs text-[#5B6472] mt-1">
+                    Отримайте токен у <span className="font-mono">@BotFather</span> та додайте бота в групу.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="telegram-chat-id"
+                    className="block text-sm font-semibold text-[#111827] mb-1.5"
+                  >
+                    Telegram Chat ID
+                  </label>
+                  <input
+                    id="telegram-chat-id"
+                    type="text"
+                    value={telegramChatId}
+                    onChange={(e) => setTelegramChatId(e.target.value)}
+                    autoComplete="off"
+                    placeholder="-5377721016"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                  <p className="text-xs text-[#5B6472] mt-1">
+                    Можна вказати ID спільної групи, напр. <span className="font-mono">-5377721016</span>, або кілька ID через кому.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <button
+                  type="button"
+                  disabled={testingTelegram}
+                  onClick={handleTestTelegram}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#1E3A8A] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#93C5FD] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>
+                    {testingTelegram
+                      ? 'Надсилаємо тест...'
+                      : 'Надіслати тестове повідомлення в Telegram'}
+                  </span>
+                </button>
+              </div>
+
+              {telegramTestResult && (
+                <div
+                  className={`p-3 rounded-lg border text-xs leading-relaxed ${
+                    telegramTestResult.ok
+                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                  }`}
+                >
+                  {telegramTestResult.text}
+                </div>
+              )}
             </section>
 
             {/* Markup */}

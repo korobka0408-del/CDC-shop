@@ -725,44 +725,117 @@ function escapeTelegramHtml(raw: string): string {
     .replace(/>/g, '&gt;');
 }
 
+export interface TelegramNotificationOptions {
+  botToken?: string;
+  chatId?: string;
+  timeoutMs?: number;
+}
+
+export function parseTelegramChatIds(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,;\s]+/)
+        .map((id) => id.trim())
+        .filter((id) => /^-?\d{5,20}$/.test(id) || /^@[A-Za-z0-9_]{4,}$/.test(id))
+    )
+  );
+}
+
 /**
- * Sends a notification message to the admins' Telegram chat using server-side env vars.
- * Fails softly if TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not configured.
+ * Sends a notification message to one or more Telegram chats/groups.
+ * Uses explicit options when supplied, falling back to TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID env vars.
  */
-export async function sendTelegramAdminNotification(lines: string[]): Promise<{
+export async function sendTelegramAdminNotification(
+  lines: string[],
+  options?: TelegramNotificationOptions
+): Promise<{
   ok: boolean;
   skipped?: boolean;
+  sentCount?: number;
+  failedCount?: number;
   error?: string;
 }> {
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
-  if (!botToken || !chatId) {
-    return { ok: false, skipped: true };
+  const botToken = (options?.botToken ?? process.env.TELEGRAM_BOT_TOKEN ?? '').trim();
+  const rawChatId = (options?.chatId ?? process.env.TELEGRAM_CHAT_ID ?? '').trim();
+  const chatIds = parseTelegramChatIds(rawChatId);
+
+  if (!botToken || chatIds.length === 0) {
+    return {
+      ok: false,
+      skipped: true,
+      error: !botToken
+        ? 'Не вказано Telegram Bot Token.'
+        : 'Не вказано коректний Telegram Chat ID (наприклад, -5377721016).',
+    };
   }
+
   const text = lines.map((line) => escapeTelegramHtml(line)).join('\n');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      return { ok: false, error: `Telegram HTTP ${res.status}` };
+  const timeoutMs = options?.timeoutMs ?? 5500;
+  const endpoint = `https://` + `api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`;
+
+  let sentCount = 0;
+  let lastError = '';
+
+  const results = await Promise.all(
+    chatIds.map(async (chatId) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+          }),
+          signal: controller.signal,
+        });
+        const data = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
+        if (!res.ok || data?.ok === false) {
+          const reason = data?.description || `HTTP ${res.status}`;
+          return { ok: false, error: `Чат ${chatId}: ${reason}` };
+        }
+        return { ok: true, error: '' };
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        return {
+          ok: false,
+          error: isAbort
+            ? `Чат ${chatId}: тайм-аут зʼєднання з Telegram API.`
+            : `Чат ${chatId}: не вдалося зʼєднатися з Telegram API.`,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  for (const r of results) {
+    if (r.ok) {
+      sentCount += 1;
+    } else if (r.error) {
+      lastError = r.error;
     }
-    return { ok: true };
-  } catch {
-    return { ok: false, error: 'Не вдалося надіслати сповіщення в Telegram.' };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const failedCount = chatIds.length - sentCount;
+  if (sentCount > 0) {
+    return {
+      ok: true,
+      sentCount,
+      failedCount,
+      ...(failedCount > 0 ? { error: lastError } : {}),
+    };
+  }
+  return {
+    ok: false,
+    sentCount: 0,
+    failedCount,
+    error: lastError || 'Не вдалося надіслати сповіщення в Telegram.',
+  };
 }
 
 export async function saveSettingsToStoreSheet(
@@ -809,6 +882,8 @@ export interface SheetStoreData {
   autonovaLogin?: string;
   autonovaPassword?: string;
   autonovaClientId?: string;
+  telegramBotToken?: string;
+  telegramChatId?: string;
 }
 
 function parseAdminAccountRows(rawList: unknown): SheetAdminAccountRow[] {
@@ -981,6 +1056,19 @@ export async function fetchStoreSheetData(
       settingsObj.autonovaClientId,
       obj.autonovaClientId
     );
+    const tgObj =
+      parseJsonFieldIfString(settingsObj.telegram) ||
+      parseJsonFieldIfString(obj.telegram);
+    const telegramBotToken = pickNonEmptyStr(
+      tgObj?.botToken,
+      settingsObj.telegramBotToken,
+      obj.telegramBotToken
+    );
+    const telegramChatId = pickNonEmptyStr(
+      tgObj?.chatId,
+      settingsObj.telegramChatId,
+      obj.telegramChatId
+    );
 
     return {
       ok: true,
@@ -1001,6 +1089,8 @@ export async function fetchStoreSheetData(
         autonovaLogin,
         autonovaPassword,
         autonovaClientId,
+        telegramBotToken,
+        telegramChatId,
       },
     };
   } catch {

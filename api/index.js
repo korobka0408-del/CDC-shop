@@ -4,6 +4,12 @@
 // src/types.ts
 var MIN_ORDER_AMOUNT = 500;
 var PAYMENT_METHOD_LABEL = "100% \u043E\u043F\u043B\u0430\u0442\u0430 \u043D\u0430 IBAN \u0424\u041E\u041F";
+var DELIVERY_METHOD_LABELS = {
+  "nova-poshta": "\u041D\u043E\u0432\u0430 \u041F\u043E\u0448\u0442\u0430",
+  ukrposhta: "\u0423\u043A\u0440\u043F\u043E\u0448\u0442\u0430",
+  meest: "Meest \u041F\u043E\u0448\u0442\u0430",
+  "pickup-cherkasy": "\u0421\u0430\u043C\u043E\u0432\u0438\u0432\u0456\u0437 (\u043C. \u0427\u0435\u0440\u043A\u0430\u0441\u0438)"
+};
 var CATEGORIES = [
   {
     id: "engine-service",
@@ -1396,36 +1402,84 @@ async function pushToStoreSheet(scriptUrl, payload, timeoutMs = 7e3) {
 function escapeTelegramHtml(raw) {
   return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
-async function sendTelegramAdminNotification(lines) {
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
-  const chatId = (process.env.TELEGRAM_CHAT_ID || "").trim();
-  if (!botToken || !chatId) {
-    return { ok: false, skipped: true };
+function parseTelegramChatIds(raw) {
+  return Array.from(
+    new Set(
+      raw.split(/[,;\s]+/).map((id) => id.trim()).filter((id) => /^-?\d{5,20}$/.test(id) || /^@[A-Za-z0-9_]{4,}$/.test(id))
+    )
+  );
+}
+async function sendTelegramAdminNotification(lines, options) {
+  const botToken = (options?.botToken ?? process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const rawChatId = (options?.chatId ?? process.env.TELEGRAM_CHAT_ID ?? "").trim();
+  const chatIds = parseTelegramChatIds(rawChatId);
+  if (!botToken || chatIds.length === 0) {
+    return {
+      ok: false,
+      skipped: true,
+      error: !botToken ? "\u041D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u043E Telegram Bot Token." : "\u041D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u043E \u043A\u043E\u0440\u0435\u043A\u0442\u043D\u0438\u0439 Telegram Chat ID (\u043D\u0430\u043F\u0440\u0438\u043A\u043B\u0430\u0434, -5377721016)."
+    };
   }
   const text = lines.map((line) => escapeTelegramHtml(line)).join("\n");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        parse_mode: "HTML",
-        disable_web_page_preview: true
-      }),
-      signal: controller.signal
-    });
-    if (!res.ok) {
-      return { ok: false, error: `Telegram HTTP ${res.status}` };
+  const timeoutMs = options?.timeoutMs ?? 5500;
+  const endpoint = `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`;
+  let sentCount = 0;
+  let lastError = "";
+  const results = await Promise.all(
+    chatIds.map(async (chatId) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text,
+            parse_mode: "HTML",
+            disable_web_page_preview: true
+          }),
+          signal: controller.signal
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || data?.ok === false) {
+          const reason = data?.description || `HTTP ${res.status}`;
+          return { ok: false, error: `\u0427\u0430\u0442 ${chatId}: ${reason}` };
+        }
+        return { ok: true, error: "" };
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        return {
+          ok: false,
+          error: isAbort ? `\u0427\u0430\u0442 ${chatId}: \u0442\u0430\u0439\u043C-\u0430\u0443\u0442 \u0437\u02BC\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0437 Telegram API.` : `\u0427\u0430\u0442 ${chatId}: \u043D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0437\u02BC\u0454\u0434\u043D\u0430\u0442\u0438\u0441\u044F \u0437 Telegram API.`
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+  for (const r of results) {
+    if (r.ok) {
+      sentCount += 1;
+    } else if (r.error) {
+      lastError = r.error;
     }
-    return { ok: true };
-  } catch {
-    return { ok: false, error: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043D\u0430\u0434\u0456\u0441\u043B\u0430\u0442\u0438 \u0441\u043F\u043E\u0432\u0456\u0449\u0435\u043D\u043D\u044F \u0432 Telegram." };
-  } finally {
-    clearTimeout(timer);
   }
+  const failedCount = chatIds.length - sentCount;
+  if (sentCount > 0) {
+    return {
+      ok: true,
+      sentCount,
+      failedCount,
+      ...failedCount > 0 ? { error: lastError } : {}
+    };
+  }
+  return {
+    ok: false,
+    sentCount: 0,
+    failedCount,
+    error: lastError || "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043D\u0430\u0434\u0456\u0441\u043B\u0430\u0442\u0438 \u0441\u043F\u043E\u0432\u0456\u0449\u0435\u043D\u043D\u044F \u0432 Telegram."
+  };
 }
 async function saveSettingsToStoreSheet(scriptUrl, settings, timeoutMs = 7e3) {
   return pushToStoreSheet(
@@ -1554,6 +1608,17 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
       settingsObj.autonovaClientId,
       obj.autonovaClientId
     );
+    const tgObj = parseJsonFieldIfString(settingsObj.telegram) || parseJsonFieldIfString(obj.telegram);
+    const telegramBotToken = pickNonEmptyStr(
+      tgObj?.botToken,
+      settingsObj.telegramBotToken,
+      obj.telegramBotToken
+    );
+    const telegramChatId = pickNonEmptyStr(
+      tgObj?.chatId,
+      settingsObj.telegramChatId,
+      obj.telegramChatId
+    );
     return {
       ok: true,
       data: {
@@ -1572,7 +1637,9 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
         autonovaCatalogUrl,
         autonovaLogin,
         autonovaPassword,
-        autonovaClientId
+        autonovaClientId,
+        telegramBotToken,
+        telegramChatId
       }
     };
   } catch {
@@ -3413,6 +3480,8 @@ function createInitialDb() {
     laximoApiUrl: "",
     laximoApiKey: "",
     googleOAuthClientId: "",
+    telegramBotToken: "",
+    telegramChatId: "",
     autotechnicsCsvUpdatedAt: null,
     autotechnicsCsvFilename: null,
     autotechnicsItems: [],
@@ -3449,6 +3518,8 @@ function getDb() {
         storeSheetScriptUrl: parsed.storeSheetScriptUrl || envStoreSheetUrl,
         warehouseScriptUrl: parsed.warehouseScriptUrl || envWarehouseUrl,
         googleOAuthClientId: typeof parsed.googleOAuthClientId === "string" && parsed.googleOAuthClientId.trim() ? parsed.googleOAuthClientId.trim() : (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
+        telegramBotToken: typeof parsed.telegramBotToken === "string" && parsed.telegramBotToken.trim() ? parsed.telegramBotToken.trim() : (process.env.TELEGRAM_BOT_TOKEN || "").trim(),
+        telegramChatId: typeof parsed.telegramChatId === "string" && parsed.telegramChatId.trim() ? parsed.telegramChatId.trim() : (process.env.TELEGRAM_CHAT_ID || "").trim(),
         adminAccounts: Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length === 2 ? parsed.adminAccounts : base.adminAccounts,
         customers: Array.isArray(parsed.customers) ? parsed.customers : [],
         orders: Array.isArray(parsed.orders) ? parsed.orders.filter((o) => o && o.id !== "ord-seed-1041") : [],
@@ -3554,6 +3625,8 @@ function buildPersistedSettingsSnapshot(options) {
     autonovaLogin: db.autonovaLogin || "",
     autonovaClientId: db.autonovaClientId || "",
     autonovaPassword: db.autonovaPassword || "",
+    telegramBotToken: db.telegramBotToken || "",
+    telegramChatId: db.telegramChatId || "",
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   if (options?.includeAdminAccounts) {
@@ -3591,7 +3664,9 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
     autonovaCatalogUrl,
     autonovaLogin,
     autonovaPassword,
-    autonovaClientId
+    autonovaClientId,
+    telegramBotToken,
+    telegramChatId
   } = sheetRes.data;
   let changed = false;
   if (typeof markupPercent === "number" && db.markupPercent !== markupPercent) {
@@ -3639,6 +3714,14 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
   }
   if (autonovaClientId && db.autonovaClientId !== autonovaClientId) {
     db.autonovaClientId = autonovaClientId;
+    changed = true;
+  }
+  if (telegramBotToken && db.telegramBotToken !== telegramBotToken) {
+    db.telegramBotToken = telegramBotToken;
+    changed = true;
+  }
+  if (telegramChatId && db.telegramChatId !== telegramChatId) {
+    db.telegramChatId = telegramChatId;
     changed = true;
   }
   const sfFields = [
@@ -4154,16 +4237,25 @@ async function createStoBooking(payload) {
   }
   const bookingId = `STO-${Date.now().toString().slice(-6)}`;
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
-  const db = getDb();
+  let db = getDb();
+  if (!db.telegramBotToken && !process.env.TELEGRAM_BOT_TOKEN && db.storeSheetScriptUrl) {
+    await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {
+    });
+    db = getDb();
+  }
+  const tgCreds = resolveTelegramCredentials();
   const [tgRes, sheetRes] = await Promise.all([
-    sendTelegramAdminNotification([
-      `\u{1F527} \u041D\u043E\u0432\u0438\u0439 \u0437\u0430\u043F\u0438\u0441 \u043D\u0430 \u0421\u0422\u041E (\u043C. \u0427\u0435\u0440\u043A\u0430\u0441\u0438) \u2014 ${bookingId}`,
-      `\u{1F464} \u0406\u043C\u02BC\u044F: ${name}`,
-      `\u{1F4DE} \u0422\u0435\u043B\u0435\u0444\u043E\u043D: ${phone}`,
-      `\u{1F697} \u0410\u0432\u0442\u043E / \u0434\u0435\u0440\u0436\u043D\u043E\u043C\u0435\u0440: ${vehicle}`,
-      `\u{1F4C5} \u0411\u0430\u0436\u0430\u043D\u0430 \u0434\u0430\u0442\u0430: ${preferredDate || "\u041D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u0430"}`,
-      `\u{1F4DD} \u0420\u043E\u0431\u043E\u0442\u0438 / \u043A\u043E\u043C\u0435\u043D\u0442\u0430\u0440: ${comment || "\u0411\u0435\u0437 \u043A\u043E\u043C\u0435\u043D\u0442\u0430\u0440\u044F"}`
-    ]),
+    sendTelegramAdminNotification(
+      [
+        `\u{1F527} \u041D\u041E\u0412\u0418\u0419 \u0417\u0410\u041F\u0418\u0421 \u041D\u0410 \u0421\u0422\u041E (\u0427\u0415\u0420\u041A\u0410\u0421\u0418) \u2014 ${bookingId}`,
+        `\u{1F464} \u0406\u043C'\u044F: ${name}`,
+        `\u{1F4DE} \u0422\u0435\u043B\u0435\u0444\u043E\u043D: ${phone}`,
+        `\u{1F697} \u0410\u0432\u0442\u043E / \u0434\u0435\u0440\u0436\u043D\u043E\u043C\u0435\u0440: ${vehicle}`,
+        `\u{1F4C5} \u0411\u0430\u0436\u0430\u043D\u0430 \u0434\u0430\u0442\u0430: ${preferredDate || "\u041D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u0430"}`,
+        `\u{1F4DD} \u0420\u043E\u0431\u043E\u0442\u0438 / \u043E\u043F\u0438\u0441: ${comment || "\u0411\u0435\u0437 \u043A\u043E\u043C\u0435\u043D\u0442\u0430\u0440\u044F"}`
+      ],
+      { botToken: tgCreds.botToken, chatId: tgCreds.chatId, timeoutMs: 4500 }
+    ),
     db.storeSheetScriptUrl ? pushToStoreSheet(db.storeSheetScriptUrl, {
       action: "sto_booking_created",
       data: {
@@ -4813,8 +4905,42 @@ async function createOrder(payload, customer) {
   }
   db.orders.unshift(newOrder);
   saveDb(db);
-  if (db.storeSheetScriptUrl) {
-    pushToStoreSheet(db.storeSheetScriptUrl, {
+  if (!db.telegramBotToken && !process.env.TELEGRAM_BOT_TOKEN && db.storeSheetScriptUrl) {
+    await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {
+    });
+  }
+  const tgCreds = resolveTelegramCredentials();
+  const deliveryAddressLine = [
+    DELIVERY_METHOD_LABELS[newOrder.deliveryMethod],
+    newOrder.city,
+    newOrder.postalIndex ? `(${newOrder.postalIndex})` : "",
+    newOrder.novaPoshtaBranch
+  ].filter(Boolean).join(", ");
+  const vehicleInfoLine = [newOrder.vehicleLabel, newOrder.vin ? `VIN: ${newOrder.vin}` : ""].filter(Boolean).join(" \xB7 ");
+  const orderTelegramLines = [
+    `\u{1F6D2} \u041D\u041E\u0412\u0415 \u0417\u0410\u041C\u041E\u0412\u041B\u0415\u041D\u041D\u042F \u2116${newOrder.number}`,
+    `\u{1F464} \u041F\u043E\u043A\u0443\u043F\u0435\u0446\u044C: ${newOrder.customerName}`,
+    `\u{1F4DE} \u0422\u0435\u043B\u0435\u0444\u043E\u043D: ${newOrder.customerPhone}`,
+    ...vehicleInfoLine ? [`\u{1F697} \u0410\u0432\u0442\u043E: ${vehicleInfoLine}`] : [],
+    "",
+    "\u{1F4E6} \u0422\u043E\u0432\u0430\u0440\u0438:",
+    ...newOrder.items.map(
+      (it) => `\u2022 ${it.brand} ${it.title} (${it.sku}) \xD7 ${it.quantity} \u2014 ${formatPriceUAH(it.retailPrice * it.quantity)}`
+    ),
+    "",
+    `\u{1F4B0} \u0417\u0430\u0433\u0430\u043B\u044C\u043D\u0430 \u0441\u0443\u043C\u0430: ${formatPriceUAH(newOrder.totalRetail)}`,
+    `\u{1F69A} \u0414\u043E\u0441\u0442\u0430\u0432\u043A\u0430: ${deliveryAddressLine}`,
+    `\u{1F4B3} \u041E\u043F\u043B\u0430\u0442\u0430: ${PAYMENT_METHOD_LABEL} (\u041E\u0447\u0456\u043A\u0443\u0454 \u043E\u043F\u043B\u0430\u0442\u0443)`,
+    ...newOrder.comment ? [`\u{1F4DD} \u041A\u043E\u043C\u0435\u043D\u0442\u0430\u0440: ${newOrder.comment}`] : []
+  ];
+  await Promise.all([
+    sendTelegramAdminNotification(orderTelegramLines, {
+      botToken: tgCreds.botToken,
+      chatId: tgCreds.chatId,
+      timeoutMs: 4500
+    }).catch(() => {
+    }),
+    db.storeSheetScriptUrl ? pushToStoreSheet(db.storeSheetScriptUrl, {
       action: "order_created",
       data: {
         number: newOrder.number,
@@ -4846,8 +4972,8 @@ async function createOrder(payload, customer) {
         saveDb(cur);
       }
     }).catch(() => {
-    });
-  }
+    }) : Promise.resolve()
+  ]);
   return {
     ok: true,
     updatedCustomer: toCustomerProfile(custRef || customer),
@@ -4877,12 +5003,21 @@ async function createOrder(payload, customer) {
     }
   };
 }
+function resolveTelegramCredentials() {
+  const db = getDb();
+  return {
+    botToken: (db.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || "").trim(),
+    chatId: (db.telegramChatId || process.env.TELEGRAM_CHAT_ID || "").trim()
+  };
+}
 function getAdminSettingsResponse(actingAdminId) {
   const db = getDb();
   const actor = db.adminAccounts.find((a) => a.id === actingAdminId);
   if (!actor) {
     throw new Error("acting_admin_not_found");
   }
+  const effectiveTgToken = (db.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  const effectiveTgChatId = (db.telegramChatId || process.env.TELEGRAM_CHAT_ID || "").trim();
   return {
     markupPercent: db.markupPercent,
     storeSheetScriptUrl: db.storeSheetScriptUrl || "",
@@ -4908,6 +5043,9 @@ function getAdminSettingsResponse(actingAdminId) {
     laximoHasKey: Boolean(db.laximoApiKey && db.laximoApiKey.length > 0),
     laximoKeyMasked: maskSecret(db.laximoApiKey || ""),
     googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
+    telegramHasToken: effectiveTgToken.length > 0,
+    telegramTokenMasked: maskSecret(effectiveTgToken),
+    telegramChatId: effectiveTgChatId,
     storefront: db.storefront,
     currentAdminAccount: {
       id: actor.id,
@@ -5501,6 +5639,14 @@ async function handler(req, res) {
         if (typeof body.googleOAuthClientId === "string") {
           db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
         }
+        if (typeof body.telegramBotToken === "string" && body.telegramBotToken.trim() !== "") {
+          db.telegramBotToken = body.telegramBotToken.trim().slice(0, 200);
+        } else if (body.clearTelegramToken === true) {
+          db.telegramBotToken = "";
+        }
+        if (typeof body.telegramChatId === "string") {
+          db.telegramChatId = body.telegramChatId.trim().slice(0, 200);
+        }
         if (typeof body.laximoApiUrl === "string") {
           const trimmed = body.laximoApiUrl.trim();
           if (trimmed) {
@@ -5561,6 +5707,7 @@ async function handler(req, res) {
                 workHours: db.storefront.workHours,
                 markupPercent: db.markupPercent,
                 googleOAuthClientId: (db.googleOAuthClientId || "").trim(),
+                telegramChatId: (db.telegramChatId || "").trim(),
                 productPhotos: getSheetSafeProductPhotos()
               }
             }).catch(() => ({ ok: false }))
@@ -5615,6 +5762,54 @@ async function handler(req, res) {
             retailPrice: samplePrice,
             stock: sample.stock
           } : null
+        });
+        return;
+      }
+      if (method === "POST" && pathname === "/api/admin/test-telegram") {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { ok: false, error: bodyResult.error });
+          return;
+        }
+        const b = bodyResult.data;
+        const saved = resolveTelegramCredentials();
+        const botToken = typeof b.botToken === "string" && b.botToken.trim() ? b.botToken.trim() : saved.botToken;
+        const chatId = typeof b.chatId === "string" && b.chatId.trim() ? b.chatId.trim() : saved.chatId;
+        if (!botToken) {
+          sendJson(res, 400, {
+            ok: false,
+            error: "\u0412\u0432\u0435\u0434\u0456\u0442\u044C Telegram Bot Token \u0430\u0431\u043E \u0437\u0431\u0435\u0440\u0435\u0436\u0456\u0442\u044C \u0439\u043E\u0433\u043E \u0441\u043F\u043E\u0447\u0430\u0442\u043A\u0443."
+          });
+          return;
+        }
+        if (!chatId) {
+          sendJson(res, 400, {
+            ok: false,
+            error: "\u0412\u0432\u0435\u0434\u0456\u0442\u044C Telegram Chat ID (\u043D\u0430\u043F\u0440\u0438\u043A\u043B\u0430\u0434, -5377721016)."
+          });
+          return;
+        }
+        const result = await sendTelegramAdminNotification(
+          [
+            "\u2705 \u0422\u0435\u0441\u0442\u043E\u0432\u0435 \u043F\u043E\u0432\u0456\u0434\u043E\u043C\u043B\u0435\u043D\u043D\u044F \u0432\u0456\u0434 Car Dream Custom (CDC)",
+            `\u{1F464} \u041F\u0435\u0440\u0435\u0432\u0456\u0440\u0438\u0432: ${admin.displayName || "\u0410\u0434\u043C\u0456\u043D\u0456\u0441\u0442\u0440\u0430\u0442\u043E\u0440"}`,
+            `\u{1F552} \u0427\u0430\u0441: ${(/* @__PURE__ */ new Date()).toLocaleString("uk-UA", { timeZone: "Europe/Kyiv" })}`,
+            "\u0421\u043F\u043E\u0432\u0456\u0449\u0435\u043D\u043D\u044F \u043F\u0440\u043E \u043D\u043E\u0432\u0456 \u0437\u0430\u043C\u043E\u0432\u043B\u0435\u043D\u043D\u044F \u0442\u0430 \u0437\u0430\u043F\u0438\u0441\u0438 \u043D\u0430 \u0421\u0422\u041E \u043F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043E \u0443\u0441\u043F\u0456\u0448\u043D\u043E!"
+          ],
+          { botToken, chatId, timeoutMs: 6500 }
+        );
+        if (!result.ok) {
+          sendJson(res, result.skipped ? 400 : 502, {
+            ok: false,
+            error: result.error || "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043D\u0430\u0434\u0456\u0441\u043B\u0430\u0442\u0438 \u0442\u0435\u0441\u0442\u043E\u0432\u0435 \u043F\u043E\u0432\u0456\u0434\u043E\u043C\u043B\u0435\u043D\u043D\u044F \u0432 Telegram."
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          sentCount: result.sentCount || 1,
+          failedCount: result.failedCount || 0,
+          ...result.error ? { warning: result.error } : {}
         });
         return;
       }

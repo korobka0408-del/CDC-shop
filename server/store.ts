@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DELIVERY_METHOD_LABELS,
   MIN_ORDER_AMOUNT,
   PAYMENT_METHOD_LABEL,
   formatPriceUAH,
@@ -102,6 +103,8 @@ interface ServerDb {
   laximoApiUrl: string;
   laximoApiKey: string;
   googleOAuthClientId: string;
+  telegramBotToken: string;
+  telegramChatId: string;
   autotechnicsCsvUpdatedAt: string | null;
   autotechnicsCsvFilename: string | null;
   autotechnicsItems: InventoryRecord[];
@@ -266,6 +269,8 @@ function createInitialDb(): ServerDb {
     laximoApiUrl: '',
     laximoApiKey: '',
     googleOAuthClientId: '',
+    telegramBotToken: '',
+    telegramChatId: '',
     autotechnicsCsvUpdatedAt: null,
     autotechnicsCsvFilename: null,
     autotechnicsItems: [],
@@ -310,6 +315,14 @@ export function getDb(): ServerDb {
           typeof parsed.googleOAuthClientId === 'string' && parsed.googleOAuthClientId.trim()
             ? parsed.googleOAuthClientId.trim()
             : (process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
+        telegramBotToken:
+          typeof parsed.telegramBotToken === 'string' && parsed.telegramBotToken.trim()
+            ? parsed.telegramBotToken.trim()
+            : (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+        telegramChatId:
+          typeof parsed.telegramChatId === 'string' && parsed.telegramChatId.trim()
+            ? parsed.telegramChatId.trim()
+            : (process.env.TELEGRAM_CHAT_ID || '').trim(),
         adminAccounts:
           Array.isArray(parsed.adminAccounts) && parsed.adminAccounts.length === 2
             ? parsed.adminAccounts
@@ -440,6 +453,8 @@ export function buildPersistedSettingsSnapshot(options?: {
     autonovaLogin: db.autonovaLogin || '',
     autonovaClientId: db.autonovaClientId || '',
     autonovaPassword: db.autonovaPassword || '',
+    telegramBotToken: db.telegramBotToken || '',
+    telegramChatId: db.telegramChatId || '',
     updatedAt: new Date().toISOString(),
   };
   if (options?.includeAdminAccounts) {
@@ -486,6 +501,8 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
     autonovaLogin,
     autonovaPassword,
     autonovaClientId,
+    telegramBotToken,
+    telegramChatId,
   } = sheetRes.data;
   let changed = false;
 
@@ -536,6 +553,14 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
   }
   if (autonovaClientId && db.autonovaClientId !== autonovaClientId) {
     db.autonovaClientId = autonovaClientId;
+    changed = true;
+  }
+  if (telegramBotToken && db.telegramBotToken !== telegramBotToken) {
+    db.telegramBotToken = telegramBotToken;
+    changed = true;
+  }
+  if (telegramChatId && db.telegramChatId !== telegramChatId) {
+    db.telegramChatId = telegramChatId;
     changed = true;
   }
 
@@ -1197,17 +1222,25 @@ export async function createStoBooking(payload: StoBookingPayload): Promise<
 
   const bookingId = `STO-${Date.now().toString().slice(-6)}`;
   const createdAt = new Date().toISOString();
-  const db = getDb();
+  let db = getDb();
+  if (!db.telegramBotToken && !process.env.TELEGRAM_BOT_TOKEN && db.storeSheetScriptUrl) {
+    await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {});
+    db = getDb();
+  }
+  const tgCreds = resolveTelegramCredentials();
 
   const [tgRes, sheetRes] = await Promise.all([
-    sendTelegramAdminNotification([
-      `🔧 Новий запис на СТО (м. Черкаси) — ${bookingId}`,
-      `👤 Імʼя: ${name}`,
-      `📞 Телефон: ${phone}`,
-      `🚗 Авто / держномер: ${vehicle}`,
-      `📅 Бажана дата: ${preferredDate || 'Не вказана'}`,
-      `📝 Роботи / коментар: ${comment || 'Без коментаря'}`,
-    ]),
+    sendTelegramAdminNotification(
+      [
+        `🔧 НОВИЙ ЗАПИС НА СТО (ЧЕРКАСИ) — ${bookingId}`,
+        `👤 Ім'я: ${name}`,
+        `📞 Телефон: ${phone}`,
+        `🚗 Авто / держномер: ${vehicle}`,
+        `📅 Бажана дата: ${preferredDate || 'Не вказана'}`,
+        `📝 Роботи / опис: ${comment || 'Без коментаря'}`,
+      ],
+      { botToken: tgCreds.botToken, chatId: tgCreds.chatId, timeoutMs: 4500 }
+    ),
     db.storeSheetScriptUrl
       ? pushToStoreSheet(db.storeSheetScriptUrl, {
           action: 'sto_booking_created',
@@ -2073,43 +2106,84 @@ export async function createOrder(
   db.orders.unshift(newOrder);
   saveDb(db);
 
-  // Sync new order to the store's Google Sheet asynchronously
-  if (db.storeSheetScriptUrl) {
-    pushToStoreSheet(db.storeSheetScriptUrl, {
-      action: 'order_created',
-      data: {
-        number: newOrder.number,
-        createdAt: newOrder.createdAt,
-        customerName: newOrder.customerName,
-        customerPhone: newOrder.customerPhone,
-        deliveryMethod: newOrder.deliveryMethod,
-        city: newOrder.city,
-        postalIndex: newOrder.postalIndex,
-        branch: newOrder.novaPoshtaBranch,
-        paymentMethod: PAYMENT_METHOD_LABEL,
-        status: 'Очікує оплату',
-        paymentPurpose: `Оплата за автозапчастини, замовлення №${newOrder.number}`,
-        ibanRecipient: db.storefront.ibanRecipient,
-        ibanEdrpou: db.storefront.ibanEdrpou,
-        ibanCode: db.storefront.ibanCode,
-        vin: newOrder.vin || '',
-        vehicleLabel: newOrder.vehicleLabel || '',
-        comment: newOrder.comment,
-        totalRetail: newOrder.totalRetail,
-        totalWholesale: newOrder.totalWholesale,
-        totalProfit: newOrder.totalProfit,
-        items: newOrder.items,
-      },
-    })
-      .then((res) => {
-        if (res.ok) {
-          const cur = getDb();
-          cur.storeSheetLastPush = new Date().toISOString();
-          saveDb(cur);
-        }
-      })
-      .catch(() => {});
+  // Hydrate Telegram creds on cold serverless instances before dispatching notifications
+  if (!db.telegramBotToken && !process.env.TELEGRAM_BOT_TOKEN && db.storeSheetScriptUrl) {
+    await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {});
   }
+  const tgCreds = resolveTelegramCredentials();
+  const deliveryAddressLine = [
+    DELIVERY_METHOD_LABELS[newOrder.deliveryMethod],
+    newOrder.city,
+    newOrder.postalIndex ? `(${newOrder.postalIndex})` : '',
+    newOrder.novaPoshtaBranch,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const vehicleInfoLine = [newOrder.vehicleLabel, newOrder.vin ? `VIN: ${newOrder.vin}` : '']
+    .filter(Boolean)
+    .join(' · ');
+  const orderTelegramLines = [
+    `🛒 НОВЕ ЗАМОВЛЕННЯ №${newOrder.number}`,
+    `👤 Покупець: ${newOrder.customerName}`,
+    `📞 Телефон: ${newOrder.customerPhone}`,
+    ...(vehicleInfoLine ? [`🚗 Авто: ${vehicleInfoLine}`] : []),
+    '',
+    '📦 Товари:',
+    ...newOrder.items.map(
+      (it) =>
+        `• ${it.brand} ${it.title} (${it.sku}) × ${it.quantity} — ${formatPriceUAH(it.retailPrice * it.quantity)}`
+    ),
+    '',
+    `💰 Загальна сума: ${formatPriceUAH(newOrder.totalRetail)}`,
+    `🚚 Доставка: ${deliveryAddressLine}`,
+    `💳 Оплата: ${PAYMENT_METHOD_LABEL} (Очікує оплату)`,
+    ...(newOrder.comment ? [`📝 Коментар: ${newOrder.comment}`] : []),
+  ];
+
+  // Await both Telegram notification and Google Sheet sync so Vercel serverless completes delivery
+  await Promise.all([
+    sendTelegramAdminNotification(orderTelegramLines, {
+      botToken: tgCreds.botToken,
+      chatId: tgCreds.chatId,
+      timeoutMs: 4500,
+    }).catch(() => {}),
+    db.storeSheetScriptUrl
+      ? pushToStoreSheet(db.storeSheetScriptUrl, {
+          action: 'order_created',
+          data: {
+            number: newOrder.number,
+            createdAt: newOrder.createdAt,
+            customerName: newOrder.customerName,
+            customerPhone: newOrder.customerPhone,
+            deliveryMethod: newOrder.deliveryMethod,
+            city: newOrder.city,
+            postalIndex: newOrder.postalIndex,
+            branch: newOrder.novaPoshtaBranch,
+            paymentMethod: PAYMENT_METHOD_LABEL,
+            status: 'Очікує оплату',
+            paymentPurpose: `Оплата за автозапчастини, замовлення №${newOrder.number}`,
+            ibanRecipient: db.storefront.ibanRecipient,
+            ibanEdrpou: db.storefront.ibanEdrpou,
+            ibanCode: db.storefront.ibanCode,
+            vin: newOrder.vin || '',
+            vehicleLabel: newOrder.vehicleLabel || '',
+            comment: newOrder.comment,
+            totalRetail: newOrder.totalRetail,
+            totalWholesale: newOrder.totalWholesale,
+            totalProfit: newOrder.totalProfit,
+            items: newOrder.items,
+          },
+        })
+          .then((res) => {
+            if (res.ok) {
+              const cur = getDb();
+              cur.storeSheetLastPush = new Date().toISOString();
+              saveDb(cur);
+            }
+          })
+          .catch(() => {})
+      : Promise.resolve(),
+  ]);
 
   return {
     ok: true,
@@ -2141,12 +2215,22 @@ export async function createOrder(
   };
 }
 
+export function resolveTelegramCredentials(): { botToken: string; chatId: string } {
+  const db = getDb();
+  return {
+    botToken: (db.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    chatId: (db.telegramChatId || process.env.TELEGRAM_CHAT_ID || '').trim(),
+  };
+}
+
 export function getAdminSettingsResponse(actingAdminId: AdminAccountId): AdminSettingsResponse {
   const db = getDb();
   const actor = db.adminAccounts.find((a) => a.id === actingAdminId);
   if (!actor) {
     throw new Error('acting_admin_not_found');
   }
+  const effectiveTgToken = (db.telegramBotToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const effectiveTgChatId = (db.telegramChatId || process.env.TELEGRAM_CHAT_ID || '').trim();
   return {
     markupPercent: db.markupPercent,
     storeSheetScriptUrl: db.storeSheetScriptUrl || '',
@@ -2172,6 +2256,9 @@ export function getAdminSettingsResponse(actingAdminId: AdminAccountId): AdminSe
     laximoHasKey: Boolean(db.laximoApiKey && db.laximoApiKey.length > 0),
     laximoKeyMasked: maskSecret(db.laximoApiKey || ''),
     googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
+    telegramHasToken: effectiveTgToken.length > 0,
+    telegramTokenMasked: maskSecret(effectiveTgToken),
+    telegramChatId: effectiveTgChatId,
     storefront: db.storefront,
     currentAdminAccount: {
       id: actor.id,
