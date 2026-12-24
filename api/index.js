@@ -651,6 +651,66 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
     const markupPercent = markupNum !== void 0 && Number.isFinite(markupNum) && markupNum >= 0 && markupNum <= 500 ? Math.round(markupNum * 10) / 10 : void 0;
     const rawClientId = settingsObj.googleOAuthClientId ?? obj.googleOAuthClientId;
     const googleOAuthClientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim() : void 0;
+    const pickNonEmptyStr = (...candidates) => {
+      for (const c of candidates) {
+        if (typeof c === "string" && c.trim()) return c.trim();
+      }
+      return void 0;
+    };
+    const suppliersObj = parseJsonFieldIfString(settingsObj.suppliers) || parseJsonFieldIfString(obj.suppliers);
+    const utObj = parseJsonFieldIfString(settingsObj.uniqueTrade) || parseJsonFieldIfString(suppliersObj?.uniqueTrade) || parseJsonFieldIfString(obj.uniqueTrade);
+    const anObj = parseJsonFieldIfString(settingsObj.autonova) || parseJsonFieldIfString(suppliersObj?.autonova) || parseJsonFieldIfString(obj.autonova);
+    const uniqueTradeApiUrl = pickNonEmptyStr(
+      utObj?.apiUrl,
+      settingsObj.uniqueTradeApiUrl,
+      obj.uniqueTradeApiUrl
+    );
+    const uniqueTradeLogin = pickNonEmptyStr(
+      utObj?.login,
+      utObj?.username,
+      settingsObj.uniqueTradeLogin,
+      obj.uniqueTradeLogin
+    );
+    const uniqueTradeApiKey = pickNonEmptyStr(
+      utObj?.apiKey,
+      utObj?.password,
+      utObj?.token,
+      settingsObj.uniqueTradeApiKey,
+      settingsObj.uniqueTradePassword,
+      obj.uniqueTradeApiKey,
+      obj.uniqueTradePassword
+    );
+    const rawUtMode = pickNonEmptyStr(
+      utObj?.mode,
+      settingsObj.uniqueTradeMode,
+      obj.uniqueTradeMode
+    );
+    const uniqueTradeMode = rawUtMode === "live" || rawUtMode === "demo" ? rawUtMode : void 0;
+    const autonovaAuthUrl = pickNonEmptyStr(
+      anObj?.authUrl,
+      settingsObj.autonovaAuthUrl,
+      obj.autonovaAuthUrl
+    );
+    const autonovaCatalogUrl = pickNonEmptyStr(
+      anObj?.catalogUrl,
+      settingsObj.autonovaCatalogUrl,
+      obj.autonovaCatalogUrl
+    );
+    const autonovaLogin = pickNonEmptyStr(
+      anObj?.login,
+      settingsObj.autonovaLogin,
+      obj.autonovaLogin
+    );
+    const autonovaPassword = pickNonEmptyStr(
+      anObj?.password,
+      settingsObj.autonovaPassword,
+      obj.autonovaPassword
+    );
+    const autonovaClientId = pickNonEmptyStr(
+      anObj?.clientId,
+      settingsObj.autonovaClientId,
+      obj.autonovaClientId
+    );
     return {
       ok: true,
       data: {
@@ -660,7 +720,16 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
         warehousePhotos: warehousePhotosObj,
         adminAccounts,
         markupPercent,
-        googleOAuthClientId
+        googleOAuthClientId,
+        uniqueTradeApiUrl,
+        uniqueTradeLogin,
+        uniqueTradeApiKey,
+        uniqueTradeMode,
+        autonovaAuthUrl,
+        autonovaCatalogUrl,
+        autonovaLogin,
+        autonovaPassword,
+        autonovaClientId
       }
     };
   } catch {
@@ -688,21 +757,270 @@ async function fetchAdminAccountsFromStoreSheet(scriptUrl, timeoutMs = 4e3) {
   }
   return { ok: false };
 }
+var UTR_TOKEN_CACHE = /* @__PURE__ */ new Map();
+var UTR_TOKEN_TTL_MS = 25 * 60 * 1e3;
+var UTR_DEFAULT_ORIGIN = "https://order24-api.utr.ua";
+function isUtrHostname(hostname) {
+  const host = hostname.toLowerCase();
+  return host === "utr.ua" || host.endsWith(".utr.ua");
+}
+function parseUtrRemainValue(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+  if (typeof raw !== "string") return 0;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "0") return 0;
+  const match = trimmed.match(/(\d+(?:[.,]\d+)?)/);
+  if (!match) return 0;
+  const n = Number(match[1].replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? Math.max(1, Math.round(n)) : 0;
+}
+function extractUtrPriceAmount(row) {
+  const priceCandidates = [
+    row.yourPriceUAH,
+    row.yourPriceUah,
+    row.priceUAH,
+    row.priceUah,
+    row.yourPrice,
+    row.clientPrice,
+    row.price,
+    row.retailPrice
+  ];
+  for (const cand of priceCandidates) {
+    if (typeof cand === "number" && Number.isFinite(cand) && cand > 0) {
+      return cand;
+    }
+    if (typeof cand === "string" && cand.trim()) {
+      const n = toNumber(cand);
+      if (n > 0) return n;
+    }
+    if (cand && typeof cand === "object" && !Array.isArray(cand)) {
+      const obj = cand;
+      const currencyObj = obj.currency && typeof obj.currency === "object" && !Array.isArray(obj.currency) ? obj.currency : null;
+      const currencyCode = typeof currencyObj?.code === "string" ? currencyObj.code.toUpperCase() : typeof obj.currency === "string" ? obj.currency.toUpperCase() : "";
+      if (currencyCode && currencyCode !== "UAH" && cand !== row.yourPriceUAH && cand !== row.yourPriceUah) {
+        continue;
+      }
+      const amt = toNumber(obj.amount ?? obj.value ?? obj.price);
+      if (amt > 0) return amt;
+    }
+  }
+  return 0;
+}
+function extractUtrBrand(row) {
+  if (typeof row.displayBrand === "string" && row.displayBrand.trim()) {
+    return row.displayBrand.trim();
+  }
+  if (row.brand && typeof row.brand === "object" && !Array.isArray(row.brand)) {
+    const b = row.brand;
+    if (typeof b.name === "string" && b.name.trim()) return b.name.trim();
+  }
+  if (typeof row.brand === "string" && row.brand.trim()) return row.brand.trim();
+  return pickField(row, ["brand", "\u0431\u0440\u0435\u043D\u0434", "\u0432\u0438\u0440\u043E\u0431\u043D\u0438\u043A", "manufacturer"]) || "OEM";
+}
+function extractUtrStockAndDays(row) {
+  let totalStock = 0;
+  let fastHub = false;
+  if (Array.isArray(row.remains)) {
+    for (const rem of row.remains) {
+      if (!rem || typeof rem !== "object") continue;
+      const remObj = rem;
+      const qty = parseUtrRemainValue(
+        remObj.remain ?? remObj.qty ?? remObj.quantity ?? remObj.count ?? remObj.stock
+      );
+      if (qty > 0) {
+        totalStock += qty;
+        const storageObj = remObj.storage && typeof remObj.storage === "object" && !Array.isArray(remObj.storage) ? remObj.storage : null;
+        const storageName = String(
+          storageObj?.name ?? storageObj?.originalName ?? remObj.storageName ?? remObj.city ?? ""
+        ).toLowerCase();
+        if (storageName.includes("\u0447\u0435\u0440\u043A\u0430\u0441") || storageName.includes("\u043A\u0438\u0457\u0432") || storageName.includes("\u043A\u0438\u0435\u0432")) {
+          fastHub = true;
+        }
+      }
+    }
+  }
+  if (totalStock <= 0) {
+    totalStock = parseUtrRemainValue(
+      row.stock ?? row.qty ?? row.quantity ?? row.available ?? row.remain ?? row.rest
+    );
+  }
+  const explicitDays = toNumber(
+    row.deliveryDays ?? row.days ?? row.leadTime ?? row.term ?? row.delivery
+  );
+  if (explicitDays > 0) {
+    const min = Math.max(1, Math.round(explicitDays));
+    return { stock: totalStock, minDays: min, maxDays: min };
+  }
+  if (fastHub) {
+    return { stock: totalStock, minDays: 1, maxDays: 1 };
+  }
+  return { stock: totalStock, minDays: 1, maxDays: 2 };
+}
+function collectUtrRows(payload) {
+  const out = [];
+  const pushArr = (val) => {
+    if (!Array.isArray(val)) return;
+    for (const item of val) {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        out.push(item);
+      }
+    }
+  };
+  if (Array.isArray(payload)) {
+    pushArr(payload);
+    return out;
+  }
+  const obj = asRecord(payload);
+  if (!obj) return out;
+  for (const key of ["details", "items", "products", "results", "goods", "rows", "analogues", "analogs"]) {
+    pushArr(obj[key]);
+  }
+  const nested = asRecord(obj.data);
+  if (nested) {
+    for (const key of ["details", "items", "products", "results", "goods", "rows", "analogues", "analogs"]) {
+      pushArr(nested[key]);
+    }
+  } else {
+    pushArr(obj.data);
+  }
+  if (out.length === 0 && (obj.article || obj.sku || obj.yourPriceUAH || obj.yourPrice || obj.remains)) {
+    out.push(obj);
+  }
+  return out;
+}
+function mapUtrRow(row, idx) {
+  const rawSku = typeof row.article === "string" && row.article.trim() || typeof row.sku === "string" && row.sku.trim() || typeof row.code === "string" && row.code.trim() || pickField(row, ["article", "sku", "code", "\u0430\u0440\u0442\u0438\u043A\u0443\u043B", "partnumber"]);
+  const rawTitle = typeof row.title === "string" && row.title.trim() || typeof row.name === "string" && row.name.trim() || typeof row.description === "string" && row.description.trim() || pickField(row, ["title", "name", "description", "\u043D\u0430\u0437\u0432\u0430", "\u043D\u0430\u0439\u043C\u0435\u043D\u0443\u0432\u0430\u043D\u043D\u044F"]);
+  if (!rawSku && !rawTitle) return null;
+  const { stock, minDays, maxDays } = extractUtrStockAndDays(row);
+  if (stock <= 0) return null;
+  const wholesalePrice = extractUtrPriceAmount(row);
+  if (wholesalePrice <= 0) return null;
+  const brand = extractUtrBrand(row);
+  const cleanSku = (rawSku || `UTR-${idx + 1}`).toUpperCase().replace(/\s+/g, "");
+  const rawOem = typeof row.oem === "string" && row.oem.trim() || typeof row.originArticle === "string" && row.originArticle.trim() || cleanSku;
+  const cleanOem = rawOem.toUpperCase().replace(/\s+/g, "");
+  const cleanTitle = rawTitle || `${brand} ${cleanSku}`;
+  const categoryId = inferCategory(cleanTitle);
+  const rawImage = typeof row.imageUrl === "string" ? row.imageUrl.trim() : typeof row.image === "string" ? row.image.trim() : "";
+  const image = isSafeImageUrl(rawImage) ? rawImage : void 0;
+  return {
+    id: `utr-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-"),
+    sku: cleanSku,
+    oem: cleanOem,
+    brand,
+    title: cleanTitle,
+    categoryId,
+    wholesalePrice: Math.round(wholesalePrice),
+    stock,
+    deliveryDaysMin: minDays,
+    deliveryDaysMax: maxDays,
+    source: "\u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434",
+    compatibility: ["\u0423\u0442\u043E\u0447\u043D\u044E\u0439\u0442\u0435 \u0441\u0443\u043C\u0456\u0441\u043D\u0456\u0441\u0442\u044C \u0437\u0430 VIN"],
+    description: `${cleanTitle} \u0432\u0438\u0440\u043E\u0431\u043D\u0438\u0446\u0442\u0432\u0430 ${brand}. \u0410\u0440\u0442\u0438\u043A\u0443\u043B ${cleanSku}.`,
+    specs: {
+      \u0410\u0440\u0442\u0438\u043A\u0443\u043B: cleanSku,
+      OEM: cleanOem,
+      \u0412\u0438\u0440\u043E\u0431\u043D\u0438\u043A: brand
+    },
+    image
+  };
+}
+async function acquireUtrBearerToken(origin, login, passwordOrToken) {
+  const cacheKey = `${origin}|${login}`;
+  const cached = UTR_TOKEN_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.token;
+  }
+  const loginUrls = [
+    `${origin}/api/login_check`,
+    ...origin !== UTR_DEFAULT_ORIGIN ? [`${UTR_DEFAULT_ORIGIN}/api/login_check`] : []
+  ];
+  for (const loginUrl of loginUrls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5e3);
+    try {
+      const res = await fetch(loginUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          username: login,
+          password: passwordOrToken
+        }),
+        signal: controller.signal
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const token = typeof json.token === "string" && json.token.trim() ? json.token.trim() : typeof json.access_token === "string" && json.access_token.trim() ? json.access_token.trim() : "";
+      if (token) {
+        UTR_TOKEN_CACHE.set(cacheKey, {
+          token,
+          expiresAt: Date.now() + UTR_TOKEN_TTL_MS
+        });
+        return token;
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return passwordOrToken;
+}
 async function queryUniqueTradeApi(params) {
-  if (params.mode !== "live" || !params.apiUrl || !params.apiKey) return [];
-  const check = validateExternalUrl(params.apiUrl);
+  if (params.mode !== "live" || !params.apiKey) return [];
+  const rawQuery = params.query.trim();
+  if (rawQuery.length < 3) return [];
+  const targetUrlStr = params.apiUrl.trim() || UTR_DEFAULT_ORIGIN;
+  const check = validateExternalUrl(targetUrlStr);
   if (!check.ok) return [];
+  const isUtr = isUtrHostname(check.url.hostname);
+  const articleToken = rawQuery.replace(/\s+/g, "");
+  if (isUtr) {
+    const origin = check.url.hostname.toLowerCase() === "utr.ua" ? UTR_DEFAULT_ORIGIN : check.url.origin;
+    const bearer = params.login ? await acquireUtrBearerToken(origin, params.login, params.apiKey) : params.apiKey;
+    const headers2 = {
+      Authorization: `Bearer ${bearer}`,
+      Accept: "application/json"
+    };
+    const searchUrls = [
+      `${origin}/api/search/${encodeURIComponent(articleToken)}`,
+      `${origin}/api/search/${encodeURIComponent(articleToken)}?info=1`,
+      `${origin}/api/v2/search/${encodeURIComponent(articleToken)}`
+    ];
+    const collected = [];
+    for (const url of searchUrls) {
+      try {
+        const payload2 = await fetchJsonWithTimeout(url, headers2, 6e3);
+        const mapped = collectUtrRows(payload2).map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
+        if (mapped.length > 0) {
+          collected.push(...mapped);
+          break;
+        }
+      } catch {
+      }
+    }
+    if (collected.length === 0 && params.login) {
+      UTR_TOKEN_CACHE.delete(`${origin}|${params.login}`);
+    }
+    return collected;
+  }
   const target = new URL(check.url.toString());
-  target.searchParams.set("q", params.query);
+  target.searchParams.set("q", rawQuery);
   if (params.login) target.searchParams.set("login", params.login);
   const headers = {
     Authorization: `Bearer ${params.apiKey}`,
-    "X-API-Key": params.apiKey
+    "X-API-Key": params.apiKey,
+    Accept: "application/json"
   };
   if (params.login) {
     headers["X-API-Login"] = params.login;
   }
   const payload = await fetchJsonWithTimeout(target.toString(), headers, 5e3);
+  const utrMapped = collectUtrRows(payload).map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
+  if (utrMapped.length > 0) return utrMapped;
   return normalizeRows(payload).map((row, idx) => mapExternalRow(row, "\u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434", 1, 2, idx)).filter((r) => r !== null && r.stock > 0);
 }
 async function queryAutonovaApi(params) {
@@ -1451,6 +1769,15 @@ function buildPersistedSettingsSnapshot(options) {
     },
     productPhotos,
     warehousePhotos,
+    uniqueTradeApiUrl: db.uniqueTradeApiUrl || "",
+    uniqueTradeLogin: db.uniqueTradeLogin || "",
+    uniqueTradeMode: db.uniqueTradeMode || "demo",
+    uniqueTradeApiKey: db.uniqueTradeApiKey || "",
+    autonovaAuthUrl: db.autonovaAuthUrl || "",
+    autonovaCatalogUrl: db.autonovaCatalogUrl || "",
+    autonovaLogin: db.autonovaLogin || "",
+    autonovaClientId: db.autonovaClientId || "",
+    autonovaPassword: db.autonovaPassword || "",
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
   if (options?.includeAdminAccounts) {
@@ -1472,7 +1799,24 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
   lastSheetSettingsSyncAt = now;
   const sheetRes = await fetchStoreSheetData(db.storeSheetScriptUrl, 4500);
   if (!sheetRes.ok) return;
-  const { settings, storefront, productPhotos, warehousePhotos, adminAccounts, markupPercent, googleOAuthClientId } = sheetRes.data;
+  const {
+    settings,
+    storefront,
+    productPhotos,
+    warehousePhotos,
+    adminAccounts,
+    markupPercent,
+    googleOAuthClientId,
+    uniqueTradeApiUrl,
+    uniqueTradeLogin,
+    uniqueTradeApiKey,
+    uniqueTradeMode,
+    autonovaAuthUrl,
+    autonovaCatalogUrl,
+    autonovaLogin,
+    autonovaPassword,
+    autonovaClientId
+  } = sheetRes.data;
   let changed = false;
   if (typeof markupPercent === "number" && db.markupPercent !== markupPercent) {
     db.markupPercent = markupPercent;
@@ -1480,6 +1824,45 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
   }
   if (googleOAuthClientId && db.googleOAuthClientId !== googleOAuthClientId) {
     db.googleOAuthClientId = googleOAuthClientId;
+    changed = true;
+  }
+  if (uniqueTradeApiUrl && db.uniqueTradeApiUrl !== uniqueTradeApiUrl) {
+    db.uniqueTradeApiUrl = uniqueTradeApiUrl;
+    changed = true;
+  }
+  if (uniqueTradeLogin && db.uniqueTradeLogin !== uniqueTradeLogin) {
+    db.uniqueTradeLogin = uniqueTradeLogin;
+    changed = true;
+  }
+  if (uniqueTradeApiKey && db.uniqueTradeApiKey !== uniqueTradeApiKey) {
+    db.uniqueTradeApiKey = uniqueTradeApiKey;
+    changed = true;
+  }
+  if (uniqueTradeMode && db.uniqueTradeMode !== uniqueTradeMode) {
+    db.uniqueTradeMode = uniqueTradeMode;
+    changed = true;
+  } else if (!uniqueTradeMode && uniqueTradeLogin && uniqueTradeApiKey && db.uniqueTradeMode !== "live") {
+    db.uniqueTradeMode = "live";
+    changed = true;
+  }
+  if (autonovaAuthUrl && db.autonovaAuthUrl !== autonovaAuthUrl) {
+    db.autonovaAuthUrl = autonovaAuthUrl;
+    changed = true;
+  }
+  if (autonovaCatalogUrl && db.autonovaCatalogUrl !== autonovaCatalogUrl) {
+    db.autonovaCatalogUrl = autonovaCatalogUrl;
+    changed = true;
+  }
+  if (autonovaLogin && db.autonovaLogin !== autonovaLogin) {
+    db.autonovaLogin = autonovaLogin;
+    changed = true;
+  }
+  if (autonovaPassword && db.autonovaPassword !== autonovaPassword) {
+    db.autonovaPassword = autonovaPassword;
+    changed = true;
+  }
+  if (autonovaClientId && db.autonovaClientId !== autonovaClientId) {
+    db.autonovaClientId = autonovaClientId;
     changed = true;
   }
   const sfFields = [
@@ -2184,10 +2567,10 @@ async function getSupplierPool(query) {
     pool.push(...db.autotechnicsItems.filter((r) => r.stock > 0 && r.wholesalePrice > 0));
   }
   const liveRequests = [];
-  if (query.trim().length >= 3 && db.uniqueTradeMode === "live" && db.uniqueTradeApiUrl && db.uniqueTradeApiKey) {
+  if (query.trim().length >= 3 && db.uniqueTradeMode === "live" && db.uniqueTradeApiKey) {
     liveRequests.push(
       queryUniqueTradeApi({
-        apiUrl: db.uniqueTradeApiUrl,
+        apiUrl: db.uniqueTradeApiUrl || "https://order24-api.utr.ua",
         login: db.uniqueTradeLogin,
         apiKey: db.uniqueTradeApiKey,
         mode: db.uniqueTradeMode,
@@ -2270,11 +2653,19 @@ async function searchCatalog(options) {
   const usedIds = new Set(warehouseMatches.map((r) => r.id));
   const supplierSearchQuery = query || (categoryId ? CATEGORY_SUPPLIER_SEED[categoryId] : "");
   const normalizedSupplierQuery = supplierSearchQuery.toLowerCase() === "led-\u043B\u0430\u043C\u043F\u0438" ? "LED" : supplierSearchQuery.toLowerCase() === "3d-\u0434\u0435\u0442\u0430\u043B\u044C" ? "3D" : supplierSearchQuery;
+  await syncStoreSettingsFromSheetIfNeeded().catch(() => {
+  });
   const supplierPool = await getSupplierPool(normalizedSupplierQuery);
   const supplierByKey = /* @__PURE__ */ new Map();
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
-    if (!matchesFilter(rec)) continue;
+    const isDirectUtrMatch = Boolean(query) && rec.id.startsWith("utr-");
+    if (isDirectUtrMatch) {
+      if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
+      if (categoryId && rec.categoryId !== categoryId) continue;
+    } else if (!matchesFilter(rec)) {
+      continue;
+    }
     const key = dedupeKey(rec);
     if (coveredKeys.has(key)) continue;
     const existing = supplierByKey.get(key);

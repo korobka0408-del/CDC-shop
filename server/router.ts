@@ -204,17 +204,36 @@ export function createApiRouter() {
     });
   });
 
-  // Public smart catalog & search
-  router.get('/api/search', async (req, res) => {
+  // Public smart catalog & search (supports GET and POST)
+  const handlePublicSearch = async (req: express.Request, res: express.Response) => {
     try {
-      const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
-      const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
+      const b = req.method === 'POST' && req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const rawQuery =
+        req.method === 'POST'
+          ? (typeof b.query === 'string' && b.query) ||
+            (typeof b.q === 'string' && b.q) ||
+            (typeof b.article === 'string' && b.article) ||
+            (typeof b.vin === 'string' && b.vin) ||
+            ''
+          : (typeof req.query.q === 'string' && req.query.q) ||
+            (typeof req.query.query === 'string' && req.query.query) ||
+            (typeof req.query.article === 'string' && req.query.article) ||
+            (typeof req.query.vin === 'string' && req.query.vin) ||
+            '';
+      const q = rawQuery.slice(0, 120);
+      const rawCat =
+        req.method === 'POST'
+          ? (typeof b.category === 'string' ? b.category : 'all')
+          : (typeof req.query.category === 'string' ? req.query.category : 'all');
       const validCat = CATEGORIES.some((c) => c.id === rawCat)
         ? (rawCat as CategoryId)
         : rawCat === 'all'
           ? 'all'
           : (CATEGORIES.find((c) => c.slug === rawCat)?.id ?? 'all');
-      const rawGroup = typeof req.query.group === 'string' ? req.query.group : 'all';
+      const rawGroup =
+        req.method === 'POST'
+          ? (typeof b.group === 'string' ? b.group : 'all')
+          : (typeof req.query.group === 'string' ? req.query.group : 'all');
       const validGroup =
         rawGroup !== 'all' && WAREHOUSE_GROUP_ORDER.includes(rawGroup as WarehouseGroupId)
           ? (rawGroup as WarehouseGroupId)
@@ -225,7 +244,10 @@ export function createApiRouter() {
     } catch {
       res.status(500).json({ error: 'Тимчасова помилка пошуку. Спробуйте ще раз.' });
     }
-  });
+  };
+
+  router.get('/api/search', handlePublicSearch);
+  router.post('/api/search', handlePublicSearch);
 
   // Public 17-character VIN decoder (NHTSA vPIC API + local ISO 3779 fallback)
   router.get('/api/vin/decode', async (req, res) => {

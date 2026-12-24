@@ -414,6 +414,15 @@ export function buildPersistedSettingsSnapshot(options?: {
     },
     productPhotos,
     warehousePhotos,
+    uniqueTradeApiUrl: db.uniqueTradeApiUrl || '',
+    uniqueTradeLogin: db.uniqueTradeLogin || '',
+    uniqueTradeMode: db.uniqueTradeMode || 'demo',
+    uniqueTradeApiKey: db.uniqueTradeApiKey || '',
+    autonovaAuthUrl: db.autonovaAuthUrl || '',
+    autonovaCatalogUrl: db.autonovaCatalogUrl || '',
+    autonovaLogin: db.autonovaLogin || '',
+    autonovaClientId: db.autonovaClientId || '',
+    autonovaPassword: db.autonovaPassword || '',
     updatedAt: new Date().toISOString(),
   };
   if (options?.includeAdminAccounts) {
@@ -443,8 +452,24 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
   const sheetRes = await fetchStoreSheetData(db.storeSheetScriptUrl, 4500);
   if (!sheetRes.ok) return;
 
-  const { settings, storefront, productPhotos, warehousePhotos, adminAccounts, markupPercent, googleOAuthClientId } =
-    sheetRes.data;
+  const {
+    settings,
+    storefront,
+    productPhotos,
+    warehousePhotos,
+    adminAccounts,
+    markupPercent,
+    googleOAuthClientId,
+    uniqueTradeApiUrl,
+    uniqueTradeLogin,
+    uniqueTradeApiKey,
+    uniqueTradeMode,
+    autonovaAuthUrl,
+    autonovaCatalogUrl,
+    autonovaLogin,
+    autonovaPassword,
+    autonovaClientId,
+  } = sheetRes.data;
   let changed = false;
 
   if (typeof markupPercent === 'number' && db.markupPercent !== markupPercent) {
@@ -454,6 +479,46 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
 
   if (googleOAuthClientId && db.googleOAuthClientId !== googleOAuthClientId) {
     db.googleOAuthClientId = googleOAuthClientId;
+    changed = true;
+  }
+
+  if (uniqueTradeApiUrl && db.uniqueTradeApiUrl !== uniqueTradeApiUrl) {
+    db.uniqueTradeApiUrl = uniqueTradeApiUrl;
+    changed = true;
+  }
+  if (uniqueTradeLogin && db.uniqueTradeLogin !== uniqueTradeLogin) {
+    db.uniqueTradeLogin = uniqueTradeLogin;
+    changed = true;
+  }
+  if (uniqueTradeApiKey && db.uniqueTradeApiKey !== uniqueTradeApiKey) {
+    db.uniqueTradeApiKey = uniqueTradeApiKey;
+    changed = true;
+  }
+  if (uniqueTradeMode && db.uniqueTradeMode !== uniqueTradeMode) {
+    db.uniqueTradeMode = uniqueTradeMode;
+    changed = true;
+  } else if (!uniqueTradeMode && uniqueTradeLogin && uniqueTradeApiKey && db.uniqueTradeMode !== 'live') {
+    db.uniqueTradeMode = 'live';
+    changed = true;
+  }
+  if (autonovaAuthUrl && db.autonovaAuthUrl !== autonovaAuthUrl) {
+    db.autonovaAuthUrl = autonovaAuthUrl;
+    changed = true;
+  }
+  if (autonovaCatalogUrl && db.autonovaCatalogUrl !== autonovaCatalogUrl) {
+    db.autonovaCatalogUrl = autonovaCatalogUrl;
+    changed = true;
+  }
+  if (autonovaLogin && db.autonovaLogin !== autonovaLogin) {
+    db.autonovaLogin = autonovaLogin;
+    changed = true;
+  }
+  if (autonovaPassword && db.autonovaPassword !== autonovaPassword) {
+    db.autonovaPassword = autonovaPassword;
+    changed = true;
+  }
+  if (autonovaClientId && db.autonovaClientId !== autonovaClientId) {
+    db.autonovaClientId = autonovaClientId;
     changed = true;
   }
 
@@ -1336,10 +1401,10 @@ async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
   }
 
   const liveRequests: Array<Promise<InventoryRecord[]>> = [];
-  if (query.trim().length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiUrl && db.uniqueTradeApiKey) {
+  if (query.trim().length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiKey) {
     liveRequests.push(
       queryUniqueTradeApi({
-        apiUrl: db.uniqueTradeApiUrl,
+        apiUrl: db.uniqueTradeApiUrl || 'https://order24-api.utr.ua',
         login: db.uniqueTradeLogin,
         apiKey: db.uniqueTradeApiKey,
         mode: db.uniqueTradeMode,
@@ -1462,12 +1527,21 @@ export async function searchCatalog(options: {
         ? '3D'
         : supplierSearchQuery;
 
+  // Ensure cold-start serverless instances hydrate supplier settings & markup from the store Google Sheet
+  await syncStoreSettingsFromSheetIfNeeded().catch(() => {});
+
   const supplierPool = await getSupplierPool(normalizedSupplierQuery);
   const supplierByKey = new Map<string, InventoryRecord>();
 
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
-    if (!matchesFilter(rec)) continue;
+    const isDirectUtrMatch = Boolean(query) && rec.id.startsWith('utr-');
+    if (isDirectUtrMatch) {
+      if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
+      if (categoryId && rec.categoryId !== categoryId) continue;
+    } else if (!matchesFilter(rec)) {
+      continue;
+    }
     const key = dedupeKey(rec);
     if (coveredKeys.has(key)) continue;
 

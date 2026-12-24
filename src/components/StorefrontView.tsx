@@ -38,7 +38,12 @@ interface StorefrontViewProps {
   isLoadingSettings?: boolean;
   searchQuery: string;
   onSearchQueryChange: (val: string) => void;
-  onRunSearch: (query: string, category?: CategoryId | 'all', group?: WarehouseGroupId | 'all') => void;
+  onRunSearch: (
+    query: string,
+    category?: CategoryId | 'all',
+    group?: WarehouseGroupId | 'all',
+    options?: { preserveVin?: boolean }
+  ) => void;
   selectedCategory: CategoryId | 'all';
   onSelectCategory: (cat: CategoryId | 'all') => void;
   selectedGroup: WarehouseGroupId | 'all';
@@ -229,7 +234,8 @@ export function StorefrontView({
     raw: string,
     cat: CategoryId | 'all',
     resetMeta = true,
-    group: WarehouseGroupId | 'all' = 'all'
+    group: WarehouseGroupId | 'all' = 'all',
+    preserveVin = false
   ) => {
     const trimmed = raw.trim();
     if (resetMeta) onResetCategoryMeta();
@@ -238,7 +244,7 @@ export function StorefrontView({
     }
     onSelectGroup(group);
     onSearchQueryChange(trimmed);
-    onRunSearch(trimmed, cat, group);
+    onRunSearch(trimmed, cat, group, { preserveVin });
     setSearchInput('');
     setOpenHistorySlot(null);
     scrollToResults();
@@ -253,7 +259,7 @@ export function StorefrontView({
 
   const handleVehiclePartSearch = (query: string) => {
     onSelectCategory('all');
-    executeQueryAndClearInput(query, 'all', true, 'all');
+    executeQueryAndClearInput(query, 'all', true, 'all', true);
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -296,7 +302,7 @@ export function StorefrontView({
     onSearchQueryChange('');
     onSelectCategory('all');
     onSelectGroup('all');
-    onRunSearch('', 'all', 'all');
+    onRunSearch('', 'all', 'all', { preserveVin: false });
   };
 
   const selectedGroupMeta =

@@ -290,15 +290,29 @@ export default function App() {
       });
   }, []);
 
+  const dismissActiveVin = useCallback(() => {
+    lastDecodedVinRef.current = '';
+    setActiveVin(null);
+    setVinInfo(null);
+    setVinError(null);
+  }, []);
+
   const fetchSearch = useCallback(
     async (
       q: string,
       category: CategoryId | 'all',
-      group: WarehouseGroupId | 'all' = 'all'
+      group: WarehouseGroupId | 'all' = 'all',
+      options?: { preserveVin?: boolean }
     ) => {
       const isVinSearch = isValidVinInput(q);
       if (isVinSearch) {
         setVinDecoding(true);
+        setVinError(null);
+      } else if (!options?.preserveVin) {
+        // Automatically close the VIN selection workspace on normal article/name/catalog searches
+        lastDecodedVinRef.current = '';
+        setActiveVin(null);
+        setVinInfo(null);
         setVinError(null);
       }
       setLoading(true);
@@ -313,13 +327,15 @@ export default function App() {
         const data = await res.json();
         setProducts((data.items || []) as PublicProduct[]);
       const decoded = (data.vinInfo || null) as VinDecodeResult | null;
-      setVinInfo(decoded);
-      if (decoded && decoded.valid) {
-        const vehicle = vinInfoToActiveVehicle(decoded);
-        if (vehicle) {
-          lastDecodedVinRef.current = vehicle.vin;
-          setActiveVin(vehicle);
-          setVinError(null);
+      if (isVinSearch) {
+        setVinInfo(decoded);
+        if (decoded && decoded.valid) {
+          const vehicle = vinInfoToActiveVehicle(decoded);
+          if (vehicle) {
+            lastDecodedVinRef.current = vehicle.vin;
+            setActiveVin(vehicle);
+            setVinError(null);
+          }
         }
       }
     } catch {
@@ -475,6 +491,7 @@ export default function App() {
 
   const handleSelectCatalogItem = useCallback(
     ({ query, group, heading, chips }: CatalogDrawerSelection) => {
+      dismissActiveVin();
       setSearchQuery(query);
       setSelectedCategory('all');
       setSelectedGroup(group);
@@ -489,8 +506,24 @@ export default function App() {
         el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 90);
     },
-    [isAdminRoute, navigate, fetchSearch]
+    [dismissActiveVin, isAdminRoute, navigate, fetchSearch]
   );
+
+  const handleNavigateHomeReset = useCallback(() => {
+    dismissActiveVin();
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setSelectedGroup('all');
+    setActiveHeading(null);
+    setActiveQuickChips(null);
+    navigate('/');
+    fetchSearch('', 'all', 'all');
+  }, [dismissActiveVin, navigate, fetchSearch]);
+
+  const handleOpenCatalogMenu = useCallback(() => {
+    dismissActiveVin();
+    setCatalogOpen(true);
+  }, [dismissActiveVin]);
 
   const handleResetCategoryMeta = useCallback(() => {
     setActiveHeading(null);
@@ -537,10 +570,10 @@ export default function App() {
         cutoff={cutoff}
         cartCount={cartCount}
         customer={customer}
-        onOpenCatalog={() => setCatalogOpen(true)}
+        onOpenCatalog={handleOpenCatalogMenu}
         onOpenCart={() => setCartOpen(true)}
         onOpenCabinet={() => setCabinetOpen(true)}
-        onNavigateHome={() => navigate('/')}
+        onNavigateHome={handleNavigateHomeReset}
         onFocusVin={handleFocusVin}
         isAdminRoute={isAdminRoute}
       />
@@ -568,8 +601,8 @@ export default function App() {
           isLoadingSettings={isLoadingSettings}
           searchQuery={searchQuery}
           onSearchQueryChange={setSearchQuery}
-          onRunSearch={(q, cat, grp) =>
-            fetchSearch(q, cat ?? selectedCategory, grp ?? selectedGroup)
+          onRunSearch={(q, cat, grp, options) =>
+            fetchSearch(q, cat ?? selectedCategory, grp ?? selectedGroup, options)
           }
           selectedCategory={selectedCategory}
           onSelectCategory={setSelectedCategory}
