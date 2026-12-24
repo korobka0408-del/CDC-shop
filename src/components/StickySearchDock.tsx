@@ -257,26 +257,42 @@ export function StickySearchDock({
 
         {/* Selected Car compact strip */}
         {selectedCar && (
-          <div className="mt-1.5 flex items-center justify-between gap-2 px-3 py-1 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-xs">
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-3 py-1.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-xs">
             <button
               type="button"
-              onClick={() => toggleMode('car')}
-              className="inline-flex items-center gap-1.5 text-[#1E3A8A] font-semibold truncate cursor-pointer hover:underline"
+              onClick={() => {
+                onChangeMode('car');
+                setShowHistory(false);
+              }}
+              className="inline-flex items-center gap-1.5 text-[#1E3A8A] font-semibold min-w-0 truncate cursor-pointer hover:underline"
             >
               <Car className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
               <span className="truncate">
                 Обране авто: {formatSelectedCarLabel(selectedCar)}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={onClearCar}
-              aria-label="Скинути обране авто"
-              title="Скинути обране авто"
-              className="p-0.5 text-[#1D4ED8] hover:text-[#DC2626] hover:bg-white rounded transition-colors cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeMode('car');
+                  setShowHistory(false);
+                }}
+                aria-expanded={activeMode === 'car'}
+                className="px-2.5 py-1 text-[11px] sm:text-xs font-semibold text-[#1D4ED8] bg-white hover:bg-[#DBEAFE] border border-[#93C5FD] rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+              >
+                Змінити авто
+              </button>
+              <button
+                type="button"
+                onClick={onClearCar}
+                aria-label="Скинути обране авто"
+                title="Скинути обране авто"
+                className="p-1 text-[#1D4ED8] hover:text-[#DC2626] hover:bg-white rounded-md transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
