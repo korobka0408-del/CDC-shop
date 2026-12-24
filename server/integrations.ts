@@ -1703,17 +1703,278 @@ export async function queryUniqueTradeApi(params: {
   return [];
 }
 
+/**
+ * Queries UniqueTrade API for multiple discovered OEM / wareNumber articles
+ * (e.g. articles returned by Autonova-D ShortWare text search).
+ * Tries a single batched POST /api/search first, then falls back to bounded parallel calls.
+ */
+export async function queryUniqueTradeByArticles(params: {
+  apiUrl: string;
+  login: string;
+  apiKey: string;
+  mode: 'demo' | 'live';
+  articles: string[];
+}): Promise<InventoryRecord[]> {
+  if (params.mode !== 'live' || !params.apiKey) return [];
+
+  const targetUrlStr = normalizeUtrBaseUrl(params.apiUrl);
+  const check = validateExternalUrl(targetUrlStr);
+  if (!check.ok) return [];
+
+  const uniqueArticles: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of params.articles) {
+    const pure = extractPureArticle(raw);
+    const key = normalizeArticleCacheKey(pure);
+    if (pure.length < 3 || !key || seen.has(key)) continue;
+    seen.add(key);
+    uniqueArticles.push(pure);
+    if (uniqueArticles.length >= 8) break;
+  }
+  if (uniqueArticles.length === 0) return [];
+
+  const { origin, loginUrls, postSearchUrl } = buildUtrEndpoints(
+    check.url,
+    uniqueArticles[0],
+    true
+  );
+
+  let bearer = params.apiKey.trim();
+  if (params.login.trim()) {
+    const authRes = await acquireUtrBearerTokenDetailed(
+      origin,
+      loginUrls,
+      params.login.trim(),
+      params.apiKey.trim(),
+      false
+    );
+    if (authRes.ok) {
+      bearer = authRes.token;
+    }
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${bearer}`,
+    Accept: 'application/json',
+    'User-Agent': UTR_USER_AGENT,
+  };
+
+  // 1) Fast single batched POST /api/search with searches: [{ article }, ...]
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const res = await fetch(postSearchUrl, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        searches: uniqueArticles.map((article) => ({ article })),
+      }),
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as unknown;
+      const rows = collectUtrRows(payload);
+      const mappedPairs: Array<{ item: InventoryRecord; rawId: string }> = [];
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        const item = mapUtrRow(row, idx);
+        if (item && item.stock > 0) {
+          const rawId = String(row.id ?? row.wareId ?? row.detailId ?? '').trim();
+          mappedPairs.push({ item, rawId });
+        }
+      }
+      if (mappedPairs.length > 0) {
+        return mappedPairs.map((p) => p.item);
+      }
+    }
+  } catch {
+    // Fall through to bounded parallel single-article searches
+  } finally {
+    clearTimeout(timer);
+  }
+
+  // 2) Fallback: bounded parallel single-article lookups (up to 6 articles)
+  const fallbackTargets = uniqueArticles.slice(0, 6);
+  const batches = await Promise.all(
+    fallbackTargets.map(async (article) => {
+      const { getSearchUrls } = buildUtrEndpoints(check.url, article, true);
+      const searchRes = await executeUtrArticleSearch(
+        postSearchUrl,
+        getSearchUrls,
+        bearer,
+        article,
+        true
+      ).catch(() => ({ ok: false, totalRows: 0, items: [] as InventoryRecord[] }));
+      return searchRes.items;
+    })
+  );
+
+  const merged: InventoryRecord[] = [];
+  for (const list of batches) {
+    for (const item of list) {
+      if (item.stock > 0 && item.wholesalePrice > 0) merged.push(item);
+    }
+  }
+  return merged;
+}
+
+export interface AutonovaDiscoveredArticle {
+  article: string;
+  brand: string;
+  name: string;
+  image?: string;
+}
+
+export interface AutonovaSearchResult {
+  items: InventoryRecord[];
+  discoveredArticles: AutonovaDiscoveredArticle[];
+}
+
+function extractAutonovaShortWareInfo(row: Record<string, unknown>): {
+  partId: string;
+  wareNumber: string;
+  producerName: string;
+  name: string;
+  imageUrl: string;
+} {
+  const sw = asRecord(row.ShortWare) || asRecord(row.shortWare);
+  const pick = (keys: string[]): string => {
+    for (const src of [row, sw]) {
+      if (!src) continue;
+      for (const k of keys) {
+        const v = src[k];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+        if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      }
+    }
+    return '';
+  };
+
+  const partId = pick(['id', 'Id', 'partId', 'PartId', 'wareId', 'WareId', 'code', 'Code']);
+  const wareNumber =
+    pick([
+      'wareNumber',
+      'WareNumber',
+      'article',
+      'Article',
+      'sku',
+      'Sku',
+      'partNumber',
+      'PartNumber',
+      'number',
+      'Number',
+    ]) || pickField(sw || row, ['warenumber', 'article', 'sku', 'артикул', 'code', 'partnumber']);
+
+  let producerName = pick(['producerName', 'ProducerName', 'brandName', 'BrandName', 'manufacturer', 'Manufacturer']);
+  if (!producerName) {
+    const rawBrand = row.brand ?? sw?.brand ?? row.producer ?? sw?.producer;
+    if (typeof rawBrand === 'string' && rawBrand.trim()) {
+      producerName = rawBrand.trim();
+    } else {
+      const brandObj = asRecord(rawBrand);
+      if (typeof brandObj?.name === 'string' && brandObj.name.trim()) {
+        producerName = brandObj.name.trim();
+      }
+    }
+  }
+  if (!producerName) {
+    producerName = pickField(sw || row, ['producer', 'brand', 'бренд', 'виробник', 'manufacturer']);
+  }
+
+  const name =
+    pick(['name', 'Name', 'title', 'Title', 'description', 'Description', 'wareName', 'WareName']) ||
+    pickField(sw || row, ['name', 'title', 'назва', 'найменування', 'description']);
+
+  const imageUrl = pick(['imageUrl', 'ImageUrl', 'image_url', 'image', 'Image', 'photo', 'photoUrl']);
+
+  return { partId, wareNumber, producerName, name, imageUrl };
+}
+
+function extractBestAutonovaClientOffer(payload: unknown): Record<string, unknown> | null {
+  const candidates: Array<Record<string, unknown>> = [];
+  const pushArr = (val: unknown) => {
+    if (!Array.isArray(val)) return;
+    for (const el of val) {
+      const rec = asRecord(el);
+      if (rec) candidates.push(rec);
+    }
+  };
+
+  if (Array.isArray(payload)) {
+    pushArr(payload);
+  } else {
+    const obj = asRecord(payload);
+    if (!obj) return null;
+    for (const key of ['offers', 'parts', 'items', 'remains', 'warehouses', 'deliveries', 'data', 'rows', 'results']) {
+      pushArr(obj[key]);
+    }
+    const nested = asRecord(obj.data);
+    if (nested) {
+      for (const key of ['offers', 'parts', 'items', 'remains', 'warehouses', 'deliveries']) {
+        pushArr(nested[key]);
+      }
+      if (candidates.length === 0) candidates.push(nested);
+    }
+    candidates.push(obj);
+  }
+
+  let best: { rec: Record<string, unknown>; price: number; days: number } | null = null;
+  for (const rec of candidates) {
+    let price = extractUtrPriceAmount(rec);
+    if (price <= 0) {
+      price = toNumber(
+        rec.priceWithVat ??
+          rec.salePrice ??
+          rec.amount ??
+          rec.cost ??
+          rec.wholesalePrice ??
+          rec.wholesale ??
+          pickField(rec, ['pricewithvat', 'yourprice', 'clientprice', 'saleprice', 'price', 'ціна', 'cost'])
+      );
+    }
+    let stock = parseUtrRemainValue(
+      rec.quantity ?? rec.qty ?? rec.stock ?? rec.remain ?? rec.count ?? rec.available
+    );
+    if (stock <= 0 && Array.isArray(rec.warehouses)) {
+      for (const wh of rec.warehouses) {
+        const w = asRecord(wh);
+        if (w) {
+          stock += parseUtrRemainValue(w.quantity ?? w.qty ?? w.stock ?? w.remain ?? w.count);
+        }
+      }
+    }
+    if (stock <= 0) {
+      stock = parseUtrRemainValue(pickField(rec, ['stock', 'qty', 'quantity', 'залишок', 'наявність', 'кількість']));
+    }
+    const days = toNumber(rec.deliveryDays ?? rec.days ?? rec.term ?? rec.leadTime) || 2;
+    if (price > 0 && stock > 0) {
+      if (!best || price < best.price || (price === best.price && days < best.days)) {
+        best = { rec: { ...rec, price, quantity: stock, deliveryDays: days }, price, days };
+      }
+    }
+  }
+
+  return best?.rec || candidates[0] || null;
+}
+
 function mapAutonovaRow(
   row: Record<string, unknown>,
   idx: number,
   clientDetail?: Record<string, unknown> | null
 ): InventoryRecord | null {
+  const shortInfo = extractAutonovaShortWareInfo(row);
   const merged = clientDetail ? { ...row, ...clientDetail } : row;
   const rawSku =
+    shortInfo.wareNumber ||
+    (typeof merged.wareNumber === 'string' && merged.wareNumber.trim()) ||
     (typeof merged.article === 'string' && merged.article.trim()) ||
     (typeof merged.sku === 'string' && merged.sku.trim()) ||
-    pickField(merged, ['article', 'sku', 'артикул', 'code', 'код', 'partnumber']);
+    pickField(merged, ['warenumber', 'article', 'sku', 'артикул', 'code', 'код', 'partnumber']);
   const rawTitle =
+    shortInfo.name ||
     (typeof merged.name === 'string' && merged.name.trim()) ||
     (typeof merged.title === 'string' && merged.title.trim()) ||
     (typeof merged.description === 'string' && merged.description.trim()) ||
@@ -1722,11 +1983,13 @@ function mapAutonovaRow(
   if (!rawSku && !rawTitle) return null;
 
   const brand =
+    shortInfo.producerName ||
+    (typeof merged.producerName === 'string' && merged.producerName.trim()) ||
     (typeof merged.brand === 'string' && merged.brand.trim()) ||
     (merged.brand && typeof merged.brand === 'object' && typeof (merged.brand as Record<string, unknown>).name === 'string'
       ? String((merged.brand as Record<string, unknown>).name).trim()
       : '') ||
-    pickField(merged, ['brand', 'бренд', 'виробник', 'manufacturer']) ||
+    pickField(merged, ['producername', 'brand', 'бренд', 'виробник', 'manufacturer']) ||
     'OEM';
 
   const stockRaw =
@@ -1752,6 +2015,11 @@ function mapAutonovaRow(
   }
 
   let wholesalePrice = extractUtrPriceAmount(merged);
+  if (wholesalePrice <= 0) {
+    wholesalePrice = toNumber(
+      merged.priceWithVat ?? merged.salePrice ?? merged.amount ?? merged.wholesalePrice ?? merged.cost
+    );
+  }
   if (wholesalePrice <= 0 && Array.isArray(merged.warehouses)) {
     for (const wh of merged.warehouses) {
       if (wh && typeof wh === 'object') {
@@ -1763,29 +2031,37 @@ function mapAutonovaRow(
     }
   }
   if (wholesalePrice <= 0) {
-    wholesalePrice = toNumber(pickField(merged, ['price', 'ціна', 'clientprice', 'retailprice', 'cost', 'wholesale']));
+    wholesalePrice = toNumber(pickField(merged, ['pricewithvat', 'price', 'ціна', 'clientprice', 'retailprice', 'cost', 'wholesale']));
   }
 
   if (stock <= 0 || wholesalePrice <= 0) return null;
 
   const cleanSku = (rawSku || `AN-${idx + 1}`).toUpperCase().replace(/\s+/g, '');
   const cleanTitle = rawTitle || `${brand} ${cleanSku}`;
-  const daysRaw = toNumber(pickField(merged, ['days', 'delivery', 'термін', 'строк', 'leadtime']));
+  const daysRaw = toNumber(
+    clientDetail?.deliveryDays ?? pickField(merged, ['deliverydays', 'days', 'delivery', 'термін', 'строк', 'leadtime'])
+  );
   const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
   const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 3;
 
-  const image = extractAndNormalizeSupplierImage(
-    [
-      clientDetail,
-      row,
-      merged,
-      asRecord(row.ShortWare),
-      asRecord(row.shortWare),
-      asRecord(clientDetail?.ShortWare),
-      asRecord(clientDetail?.shortWare),
-    ],
-    'https://api.autonovad.ua'
-  );
+  const directShortImg = shortInfo.imageUrl
+    ? normalizeSupplierImageUrl(shortInfo.imageUrl, 'https://api.autonovad.ua')
+    : undefined;
+
+  const image =
+    (directShortImg && !isPlaceholderImageUrl(directShortImg) ? directShortImg : undefined) ||
+    extractAndNormalizeSupplierImage(
+      [
+        clientDetail,
+        row,
+        merged,
+        asRecord(row.ShortWare),
+        asRecord(row.shortWare),
+        asRecord(clientDetail?.ShortWare),
+        asRecord(clientDetail?.shortWare),
+      ],
+      'https://api.autonovad.ua'
+    );
 
   return {
     id: `autonova-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
@@ -2084,7 +2360,107 @@ export async function lookupAutonovaImagesByArticles(params: {
   return result;
 }
 
-export async function queryAutonovaApi(params: {
+type AutonovaTextEndpointKey =
+  | 'article-path'
+  | 'search-path'
+  | 'search-query'
+  | 'search-search'
+  | 'wares-search'
+  | 'wares-query'
+  | 'base-q';
+
+let cachedAutonovaTextEndpoint: AutonovaTextEndpointKey | null = null;
+
+function buildAutonovaTextEndpointList(
+  baseUrl: string,
+  catalogUrl: URL,
+  candidate: string,
+  clientId: string
+): Array<{ key: AutonovaTextEndpointKey; url: string }> {
+  const enc = encodeURIComponent(candidate);
+  const qTarget = new URL(catalogUrl.toString());
+  qTarget.searchParams.set('q', candidate);
+  if (clientId) qTarget.searchParams.set('clientId', clientId);
+
+  return [
+    { key: 'article-path', url: `${baseUrl}/wares/article/${enc}` },
+    { key: 'search-path', url: `${baseUrl}/wares/search/${enc}` },
+    { key: 'search-query', url: `${baseUrl}/wares/search?query=${enc}` },
+    { key: 'search-search', url: `${baseUrl}/wares/search?search=${enc}` },
+    { key: 'wares-search', url: `${baseUrl}/wares?search=${enc}` },
+    { key: 'wares-query', url: `${baseUrl}/wares?query=${enc}` },
+    { key: 'base-q', url: qTarget.toString() },
+  ];
+}
+
+function isAutonovaShortWareRows(rows: Array<Record<string, unknown>>): boolean {
+  return rows.some((r) => {
+    const info = extractAutonovaShortWareInfo(r);
+    return Boolean(info.wareNumber || info.partId || info.name);
+  });
+}
+
+async function fetchAutonovaTextRowsForPhrase(
+  baseUrl: string,
+  catalogUrl: URL,
+  candidate: string,
+  headers: Record<string, string>,
+  clientId: string
+): Promise<Array<Record<string, unknown>>> {
+  const all = buildAutonovaTextEndpointList(baseUrl, catalogUrl, candidate, clientId);
+
+  // Fast path: reuse cached working endpoint in 1 roundtrip
+  if (cachedAutonovaTextEndpoint) {
+    const preferred = all.find((e) => e.key === cachedAutonovaTextEndpoint);
+    if (preferred) {
+      try {
+        const payload = await fetchJsonWithTimeout(preferred.url, headers, 4500);
+        const rows = collectUtrRows(payload);
+        const parsed = rows.length > 0 ? rows : normalizeRows(payload);
+        if (parsed.length > 0 && isAutonovaShortWareRows(parsed)) {
+          return parsed;
+        }
+        // Valid empty array from the verified working endpoint -> return empty so caller tries make-only fallback
+        if (Array.isArray(payload) && payload.length === 0) {
+          return [];
+        }
+      } catch {
+        // Re-probe all endpoints if cached pattern stopped responding
+        cachedAutonovaTextEndpoint = null;
+      }
+    }
+  }
+
+  // Probe all text endpoints in parallel (bounded 4.5s timeout each)
+  const settled = await Promise.allSettled(
+    all.map(async (ep) => {
+      const payload = await fetchJsonWithTimeout(ep.url, headers, 4500);
+      const rows = collectUtrRows(payload);
+      const parsed = rows.length > 0 ? rows : normalizeRows(payload);
+      if (parsed.length > 0 && isAutonovaShortWareRows(parsed)) {
+        return { key: ep.key, rows: parsed };
+      }
+      return null;
+    })
+  );
+
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && s.value) {
+      cachedAutonovaTextEndpoint = s.value.key;
+      return s.value.rows;
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Queries Autonova-D API for either a pure OEM article or a cleaned Ukrainian text phrase.
+ * For text queries (e.g. "фільтр салону Nissan Leaf" -> fallback "фільтр салону Nissan"),
+ * returns both priced client items AND discovered ShortWare wareNumbers so the caller can
+ * immediately cross-check those exact articles in UniqueTrade & Autotechnics CSV.
+ */
+export async function queryAutonovaApiDetailed(params: {
   authUrl: string;
   catalogUrl: string;
   login: string;
@@ -2093,8 +2469,10 @@ export async function queryAutonovaApi(params: {
   query: string;
   candidateQueries?: string[];
   isOemArticle?: boolean;
-}): Promise<InventoryRecord[]> {
-  if (!params.login || !params.password) return [];
+}): Promise<AutonovaSearchResult> {
+  if (!params.login || !params.password) {
+    return { items: [], discoveredArticles: [] };
+  }
 
   const rawCandidates =
     params.candidateQueries && params.candidateQueries.length > 0
@@ -2119,11 +2497,15 @@ export async function queryAutonovaApi(params: {
       normalizedCandidates.push(cleaned);
     }
   }
-  if (normalizedCandidates.length === 0) return [];
+  if (normalizedCandidates.length === 0) {
+    return { items: [], discoveredArticles: [] };
+  }
 
   const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
   const catalogCheck = validateExternalUrl(baseUrl);
-  if (!catalogCheck.ok) return [];
+  if (!catalogCheck.ok) {
+    return { items: [], discoveredArticles: [] };
+  }
 
   const headers = await buildAutonovaHeaders({
     authUrl,
@@ -2145,7 +2527,6 @@ export async function queryAutonovaApi(params: {
       if (rawRows.length === 0) rawRows = normalizeRows(payload);
       if (rawRows.length > 0) matchedTokenForImageCache = articleToken;
     } catch {
-      // Fallback query-string search
       try {
         const target = new URL(catalogCheck.url.toString());
         target.searchParams.set('q', articleToken);
@@ -2153,66 +2534,85 @@ export async function queryAutonovaApi(params: {
         const payload = await fetchJsonWithTimeout(target.toString(), headers, 5000);
         rawRows = normalizeRows(payload);
       } catch {
-        return [];
+        return { items: [], discoveredArticles: [] };
       }
     }
   } else {
-    // Text / Ukrainian name search: keep spaces and try clean text endpoints across candidate queries
+    // Text / Ukrainian name search: try "${cleanPartName} ${Make} ${Model}" first,
+    // and automatically fall back to "${cleanPartName} ${Make}" if empty.
     for (const candidate of normalizedCandidates) {
-      const enc = encodeURIComponent(candidate);
-      const qTarget = new URL(catalogCheck.url.toString());
-      qTarget.searchParams.set('q', candidate);
-      if (params.clientId) qTarget.searchParams.set('clientId', params.clientId);
-
-      const textEndpoints = [
-        `${baseUrl}/wares/search?query=${enc}`,
-        `${baseUrl}/wares?search=${enc}`,
-        qTarget.toString(),
-      ];
-
-      for (const endpoint of textEndpoints) {
-        try {
-          const payload = await fetchJsonWithTimeout(endpoint, headers, 5000);
-          const rows = collectUtrRows(payload);
-          rawRows = rows.length > 0 ? rows : normalizeRows(payload);
-          if (rawRows.length > 0) break;
-        } catch {
-          // Try next endpoint / fallback query
-        }
-      }
+      rawRows = await fetchAutonovaTextRowsForPhrase(
+        baseUrl,
+        catalogCheck.url,
+        candidate,
+        headers,
+        params.clientId
+      );
       if (rawRows.length > 0) break;
     }
   }
 
-  if (rawRows.length === 0) return [];
+  if (rawRows.length === 0) {
+    return { items: [], discoveredArticles: [] };
+  }
 
-  // Cache Autonova-D article images immediately (even for catalog rows without warehouse stock!)
   const andOrigin = 'https://' + 'api.autonovad.ua';
+
+  // Extract discovered ShortWare articles & cache their images immediately (even if stock === 0)
+  const discoveredArticles: AutonovaDiscoveredArticle[] = [];
+  const seenDiscovered = new Set<string>();
+  const queryImageRows: Array<{ brand: string; image: string }> = [];
+
+  for (const r of rawRows.slice(0, 12)) {
+    const info = extractAutonovaShortWareInfo(r);
+    const directShortImg = info.imageUrl
+      ? normalizeSupplierImageUrl(info.imageUrl, andOrigin)
+      : undefined;
+    const foundImage =
+      (directShortImg && !isPlaceholderImageUrl(directShortImg) ? directShortImg : undefined) ||
+      extractAndNormalizeSupplierImage(
+        [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
+        andOrigin
+      ) ||
+      findDeepImageUrl(r, andOrigin);
+
+    if (foundImage) {
+      queryImageRows.push({ brand: info.producerName, image: foundImage });
+    }
+
+    if (info.wareNumber) {
+      const cleanArt = info.wareNumber.toUpperCase().replace(/\s+/g, '');
+      const normKey = normalizeArticleCacheKey(cleanArt);
+      if (cleanArt.length >= 3 && normKey && !seenDiscovered.has(normKey)) {
+        seenDiscovered.add(normKey);
+        discoveredArticles.push({
+          article: cleanArt,
+          brand: info.producerName,
+          name: info.name,
+          image: foundImage,
+        });
+        if (foundImage) {
+          AUTONOVA_IMAGE_CACHE.set(normKey, {
+            url: foundImage,
+            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS,
+          });
+          AUTONOVA_ARTICLE_ROWS_CACHE.set(normKey, {
+            rows: [{ brand: info.producerName, image: foundImage }],
+            expiresAt: Date.now() + DETAIL_IMAGE_HIT_TTL_MS,
+          });
+        }
+      }
+    }
+  }
+
   if (matchedTokenForImageCache) {
     const normQuery = normalizeArticleCacheKey(matchedTokenForImageCache);
     if (normQuery) {
-      const cachedImageRows: Array<{ brand: string; image: string }> = [];
-      for (const r of rawRows) {
-        const rowBrand =
-          (typeof r.ProducerName === 'string' && r.ProducerName.trim()) ||
-          (typeof r.producerName === 'string' && r.producerName.trim()) ||
-          (typeof r.brand === 'string' && r.brand.trim()) ||
-          (asRecord(r.brand)?.name ? String(asRecord(r.brand)?.name).trim() : '') ||
-          '';
-        const found =
-          extractAndNormalizeSupplierImage(
-            [r, asRecord(r.ShortWare), asRecord(r.shortWare)],
-            andOrigin
-          ) || findDeepImageUrl(r, andOrigin);
-        if (found) {
-          cachedImageRows.push({ brand: rowBrand, image: found });
-        }
-      }
       AUTONOVA_ARTICLE_ROWS_CACHE.set(normQuery, {
-        rows: cachedImageRows,
+        rows: queryImageRows,
         expiresAt:
           Date.now() +
-          (cachedImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS),
+          (queryImageRows.length > 0 ? DETAIL_IMAGE_HIT_TTL_MS : DETAIL_IMAGE_MISS_TTL_MS),
       });
     }
   }
@@ -2222,22 +2622,21 @@ export async function queryAutonovaApi(params: {
   const results = await Promise.all(
     limited.map(async (row, idx) => {
       let clientDetail: Record<string, unknown> | null = null;
-      const partId = String(row.Id ?? row.id ?? row.partId ?? row.wareId ?? row.code ?? '').trim();
-      if (params.clientId && partId) {
-        const priceUrl = `${baseUrl}/wares/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(partId)}?resultFilterCategory=3`;
+      const info = extractAutonovaShortWareInfo(row);
+      if (params.clientId && info.partId) {
+        const priceUrl = `${baseUrl}/wares/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(info.partId)}?resultFilterCategory=3`;
         try {
           const pricePayload = await fetchJsonWithTimeout(priceUrl, headers, 4000);
-          clientDetail = asRecord(pricePayload) || null;
-          if (!clientDetail && Array.isArray(pricePayload) && pricePayload[0]) {
-            clientDetail = asRecord(pricePayload[0]) || null;
-          }
+          clientDetail = extractBestAutonovaClientOffer(pricePayload);
         } catch {
           // Keep row's own pricing if per-part lookup fails
         }
       }
       const mapped = mapAutonovaRow(row, idx, clientDetail);
       if (mapped && !mapped.image) {
-        const deepImg = findDeepImageUrl(row, andOrigin) || (clientDetail ? findDeepImageUrl(clientDetail, andOrigin) : undefined);
+        const deepImg =
+          findDeepImageUrl(row, andOrigin) ||
+          (clientDetail ? findDeepImageUrl(clientDetail, andOrigin) : undefined);
         if (deepImg) mapped.image = deepImg;
       }
       if (mapped?.image) {
@@ -2253,7 +2652,24 @@ export async function queryAutonovaApi(params: {
     })
   );
 
-  return results.filter((r): r is InventoryRecord => r !== null && r.stock > 0);
+  return {
+    items: results.filter((r): r is InventoryRecord => r !== null && r.stock > 0),
+    discoveredArticles: discoveredArticles.slice(0, 10),
+  };
+}
+
+export async function queryAutonovaApi(params: {
+  authUrl: string;
+  catalogUrl: string;
+  login: string;
+  password: string;
+  clientId: string;
+  query: string;
+  candidateQueries?: string[];
+  isOemArticle?: boolean;
+}): Promise<InventoryRecord[]> {
+  const res = await queryAutonovaApiDetailed(params);
+  return res.items;
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {

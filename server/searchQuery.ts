@@ -102,6 +102,77 @@ const FILLER_WORDS = new Set([
   'к-т',
 ]);
 
+/**
+ * Redundant descriptive/positional adjectives stripped when building clean
+ * supplier API text search phrases (e.g. "Повітряний фільтр салона" -> "фільтр салону").
+ */
+const REDUNDANT_ADJECTIVES = new Set([
+  // повітряний / воздушный
+  'повітряний',
+  'повітряна',
+  'повітряне',
+  'повітряні',
+  'повітряного',
+  'повітряної',
+  'воздушный',
+  'воздушная',
+  'воздушное',
+  'воздушные',
+  // передній / передний
+  'передній',
+  'передня',
+  'переднє',
+  'передні',
+  'переднього',
+  'передньої',
+  'передний',
+  'передняя',
+  'переднее',
+  'передние',
+  // задній / задний
+  'задній',
+  'задня',
+  'заднє',
+  'задні',
+  'заднього',
+  'задньої',
+  'задний',
+  'задняя',
+  'заднее',
+  'задние',
+  // лівий / левый
+  'лівий',
+  'ліва',
+  'ліве',
+  'ліві',
+  'лівого',
+  'лівої',
+  'левый',
+  'левая',
+  'левое',
+  'левые',
+  // правий / правый
+  'правий',
+  'права',
+  'праве',
+  'праві',
+  'правого',
+  'правої',
+  'правый',
+  'правая',
+  'правое',
+  'правые',
+]);
+
+function normalizeSupplierWordForm(word: string): string {
+  const lower = word.toLowerCase();
+  // Autonova-D and Ukrainian catalogs use standard genitive "салону"
+  if (lower === 'салона' || lower === 'салонний' || lower === 'салонный' || lower === 'салон') {
+    return 'салону';
+  }
+  return lower;
+}
+
 const FUEL_NOISE_WORDS = new Set([
   'електро',
   'электро',
@@ -399,18 +470,26 @@ function isAirToken(word: string): boolean {
 
 /**
  * Selects the 2 most informative keywords from a cleaned Ukrainian/Russian part name.
- * Example: "Повітряний фільтр салона" -> ["фільтр", "салона"] (drops redundant "повітряний").
+ * Strips redundant adjectives ("повітряний", "передній", "задній", "лівий", "правий")
+ * and preserves natural phrase order for 2-word names (e.g. "фільтр салону", "гальмівні колодки").
  */
 export function selectCorePartWords(words: string[]): { primaryPair: string[]; singleCore: string } {
   if (words.length === 0) return { primaryPair: [], singleCore: '' };
   if (words.length === 1) return { primaryPair: [words[0]], singleCore: words[0] };
 
-  const hasCabin = words.some(isCabinToken);
-  // Drop generic "повітряний"/"воздушний" when user specifically typed "салона"/"салонний"
-  const refined = hasCabin ? words.filter((w) => !isAirToken(w)) : words;
-  const pool = refined.length > 0 ? refined : words;
+  // Strip redundant adjectives first ("повітряний", "передній", "задній", "лівий", "правий")
+  const withoutRedundant = words.filter((w) => !REDUNDANT_ADJECTIVES.has(w.toLowerCase()));
+  const refined = withoutRedundant.length > 0 ? withoutRedundant : words;
 
-  if (pool.length <= 2) {
+  const hasCabin = refined.some(isCabinToken);
+  const cabinRefined = hasCabin ? refined.filter((w) => !isAirToken(w)) : refined;
+  const pool = cabinRefined.length > 0 ? cabinRefined : refined;
+
+  if (pool.length === 1) {
+    return { primaryPair: [pool[0]], singleCore: pool[0] };
+  }
+
+  if (pool.length === 2) {
     const noun = pool.find(isCoreNoun) || pool[0];
     return { primaryPair: pool, singleCore: noun };
   }
@@ -420,12 +499,17 @@ export function selectCorePartWords(words: string[]): { primaryPair: string[]; s
   const noun = nounIdx >= 0 ? pool[nounIdx] : pool[0];
   const rest = pool.filter((_, idx) => idx !== (nounIdx >= 0 ? nounIdx : 0));
 
-  // Prefer "салона/салону", "масляний", "паливний", "повітряний" etc., or the longest descriptive word
   const cabinMod = rest.find(isCabinToken);
-  const bestMod = cabinMod || rest.sort((a, b) => b.length - a.length)[0];
+  const bestMod = cabinMod || [...rest].sort((a, b) => b.length - a.length)[0];
+
+  if (!bestMod) {
+    return { primaryPair: [noun], singleCore: noun };
+  }
+  const modIdx = pool.indexOf(bestMod);
+  const ordered = modIdx >= 0 && nounIdx >= 0 && modIdx < nounIdx ? [bestMod, noun] : [noun, bestMod];
 
   return {
-    primaryPair: bestMod ? [noun, bestMod] : [noun],
+    primaryPair: ordered,
     singleCore: noun,
   };
 }
@@ -564,11 +648,14 @@ export function prepareCatalogSearch(params: {
   }
 
   const { primaryPair, singleCore } = selectCorePartWords(partWords);
-  const lowerPair = primaryPair.map((w) => w.toLowerCase());
-  const lowerSingleCore = singleCore.toLowerCase();
+  const lowerPair = primaryPair.map(normalizeSupplierWordForm);
+  const lowerSingleCore = normalizeSupplierWordForm(singleCore);
   const cleanedPartQuery = lowerPair.join(' ').trim() || partSectionRaw.trim();
 
-  // Build ordered unique supplier queries (e.g. "фільтр салона Nissan Leaf" -> fallback "фільтр Nissan Leaf")
+  // Build ordered unique supplier queries:
+  // 1) "${cleanPartName} ${Make} ${Model}" (e.g. "фільтр салону Nissan Leaf")
+  // 2) "${cleanPartName} ${Make}" (e.g. "фільтр салону Nissan") — automatic make-only fallback
+  // 3) "${singleCore} ${Make} ${Model}" (e.g. "фільтр Nissan Leaf")
   const supplierCandidates: string[] = [];
   const pushUnique = (val: string) => {
     const clean = val.replace(/\s+/g, ' ').trim();
@@ -581,6 +668,9 @@ export function prepareCatalogSearch(params: {
   if (vehicleLabel) {
     if (lowerPair.length > 0) {
       pushUnique(`${lowerPair.join(' ')} ${vehicleLabel}`);
+    }
+    if (vehicleMake && vehicleModel && lowerPair.length > 0) {
+      pushUnique(`${lowerPair.join(' ')} ${vehicleMake}`);
     }
     if (lowerSingleCore && lowerPair.length > 1) {
       pushUnique(`${lowerSingleCore} ${vehicleLabel}`);

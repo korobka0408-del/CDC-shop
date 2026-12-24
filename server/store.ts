@@ -32,11 +32,13 @@ import {
   fetchAdminAccountsFromStoreSheet,
   fetchStoreSheetData,
   formatDeliveryLabel,
+  type AutonovaDiscoveredArticle,
   type InventoryRecord,
   lookupAutonovaImagesByArticles,
   pushToStoreSheet,
-  queryAutonovaApi,
+  queryAutonovaApiDetailed,
   queryUniqueTradeApi,
+  queryUniqueTradeByArticles,
   saveSettingsToStoreSheet,
 } from './integrations';
 import { decodeVin, decodeVinAsync, isLikelyVin, normalizeVin } from './vin';
@@ -1385,9 +1387,13 @@ async function getSupplierPool(params: {
   query: string;
   candidateQueries?: string[];
   isOemArticle?: boolean;
-}): Promise<InventoryRecord[]> {
+}): Promise<{
+  pool: InventoryRecord[];
+  discoveredArticles: AutonovaDiscoveredArticle[];
+}> {
   const db = getDb();
   const pool: InventoryRecord[] = [];
+  let discoveredArticles: AutonovaDiscoveredArticle[] = [];
 
   if (db.autotechnicsItems.length > 0) {
     pool.push(...db.autotechnicsItems.filter((r) => r.stock > 0 && r.wholesalePrice > 0));
@@ -1399,10 +1405,11 @@ async function getSupplierPool(params: {
       : [params.query];
   const primaryQuery = (candidateQueries[0] || params.query || '').trim();
 
-  const liveRequests: Array<Promise<InventoryRecord[]>> = [];
-  if (primaryQuery.length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiKey) {
-    liveRequests.push(
-      queryUniqueTradeApi({
+  const canQueryUtr = primaryQuery.length >= 3 && db.uniqueTradeMode === 'live' && Boolean(db.uniqueTradeApiKey);
+  const canQueryAutonova = primaryQuery.length >= 3 && Boolean(db.autonovaLogin && db.autonovaPassword);
+
+  const utrPromise = canQueryUtr
+    ? queryUniqueTradeApi({
         apiUrl: db.uniqueTradeApiUrl || UTR_BASE,
         login: db.uniqueTradeLogin,
         apiKey: db.uniqueTradeApiKey,
@@ -1410,12 +1417,11 @@ async function getSupplierPool(params: {
         query: primaryQuery,
         candidateQueries,
         isOemArticle: params.isOemArticle,
-      }).catch(() => [])
-    );
-  }
-  if (primaryQuery.length >= 3 && db.autonovaLogin && db.autonovaPassword) {
-    liveRequests.push(
-      queryAutonovaApi({
+      }).catch(() => [] as InventoryRecord[])
+    : Promise.resolve([] as InventoryRecord[]);
+
+  const autonovaPromise = canQueryAutonova
+    ? queryAutonovaApiDetailed({
         authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
         catalogUrl: db.autonovaCatalogUrl || AUTONOVA_BASE,
         login: db.autonovaLogin,
@@ -1424,19 +1430,48 @@ async function getSupplierPool(params: {
         query: primaryQuery,
         candidateQueries,
         isOemArticle: params.isOemArticle,
-      }).catch(() => [])
-    );
-  }
-  if (liveRequests.length > 0) {
-    const resolved = await Promise.all(liveRequests);
-    resolved.forEach((list) => {
-      const valid = list.filter((r) => r.stock > 0 && r.wholesalePrice > 0);
-      cacheLiveSupplierRecords(valid);
-      pool.push(...valid);
-    });
+      }).catch(() => ({ items: [] as InventoryRecord[], discoveredArticles: [] as AutonovaDiscoveredArticle[] }))
+    : Promise.resolve({ items: [] as InventoryRecord[], discoveredArticles: [] as AutonovaDiscoveredArticle[] });
+
+  const [utrItems, autonovaRes] = await Promise.all([utrPromise, autonovaPromise]);
+  discoveredArticles = autonovaRes.discoveredArticles;
+
+  for (const list of [utrItems, autonovaRes.items]) {
+    const valid = list.filter((r) => r.stock > 0 && r.wholesalePrice > 0);
+    cacheLiveSupplierRecords(valid);
+    pool.push(...valid);
   }
 
-  return pool;
+  // For Ukrainian text queries, immediately cross-check all wareNumbers discovered via
+  // Autonova-D ShortWare search against UniqueTrade so shoppers get live prices & stock
+  // even when UniqueTrade's own text search doesn't understand Ukrainian phrases.
+  if (!params.isOemArticle && canQueryUtr && discoveredArticles.length > 0) {
+    const alreadyCovered = new Set(
+      utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
+    );
+    const missingArticles = discoveredArticles
+      .map((d) => d.article)
+      .filter((art) => {
+        const tok = normalizeSearchToken(art);
+        return tok.length >= 3 && !alreadyCovered.has(tok);
+      });
+
+    if (missingArticles.length > 0) {
+      const crossUtrItems = await queryUniqueTradeByArticles({
+        apiUrl: db.uniqueTradeApiUrl || UTR_BASE,
+        login: db.uniqueTradeLogin,
+        apiKey: db.uniqueTradeApiKey,
+        mode: db.uniqueTradeMode,
+        articles: missingArticles,
+      }).catch(() => [] as InventoryRecord[]);
+
+      const validCross = crossUtrItems.filter((r) => r.stock > 0 && r.wholesalePrice > 0);
+      cacheLiveSupplierRecords(validCross);
+      pool.push(...validCross);
+    }
+  }
+
+  return { pool, discoveredArticles };
 }
 
 export function getActiveWarehouseGroups(): {
@@ -1545,18 +1580,26 @@ export async function searchCatalog(options: {
   // Ensure cold-start serverless instances hydrate supplier settings & markup from the store Google Sheet
   await syncStoreSettingsFromSheetIfNeeded().catch(() => {});
 
-  const supplierPool = await getSupplierPool({
+  const { pool: supplierPool, discoveredArticles } = await getSupplierPool({
     query: primarySupplierQuery,
     candidateQueries: supplierCandidates,
     isOemArticle: prepared.isOemArticle,
   });
+  const normKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
+  const discoveredArticleTokens = new Set(
+    discoveredArticles.map((d) => normKey(d.article)).filter((k) => k.length >= 3)
+  );
   const supplierByKey = new Map<string, InventoryRecord>();
 
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
     const isDirectLiveMatch =
       Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
-    if (isDirectLiveMatch) {
+    const matchesDiscoveredArticle =
+      discoveredArticleTokens.size > 0 &&
+      (discoveredArticleTokens.has(normKey(rec.sku)) || discoveredArticleTokens.has(normKey(rec.oem)));
+
+    if (isDirectLiveMatch || matchesDiscoveredArticle) {
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
     } else if (!matchesFilter(rec)) {
@@ -1580,10 +1623,20 @@ export async function searchCatalog(options: {
     .filter((r) => !usedIds.has(r.id))
     .sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
 
-  // Build cross-supplier image map from ALL offers returned in supplierPool
+  // Build cross-supplier image map from discovered ShortWare rows + ALL offers returned in supplierPool
   const poolImageByBrandKey = new Map<string, string>();
   const poolImageByToken = new Map<string, string>();
-  const normKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
+  for (const d of discoveredArticles) {
+    if (!d.image) continue;
+    const skuTok = normKey(d.article);
+    const brandTok = normKey(d.brand);
+    if (skuTok) {
+      if (brandTok && !poolImageByBrandKey.has(`${skuTok}|${brandTok}`)) {
+        poolImageByBrandKey.set(`${skuTok}|${brandTok}`, d.image);
+      }
+      if (!poolImageByToken.has(skuTok)) poolImageByToken.set(skuTok, d.image);
+    }
+  }
   for (const rec of supplierPool) {
     if (!rec.image) continue;
     const skuTok = normKey(rec.sku);
