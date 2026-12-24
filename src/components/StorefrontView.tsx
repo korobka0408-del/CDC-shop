@@ -30,7 +30,7 @@ import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import { CdcMark } from './CdcMark';
 import { ProductVisual } from './ProductVisual';
 import { SearchHistoryDropdown } from './SearchHistoryDropdown';
-import { VinVehicleCard } from './VinVehicleCard';
+import { VinCatalogWorkspace } from './VinCatalogWorkspace';
 
 interface StorefrontViewProps {
   storefront: StorefrontConfig;
@@ -57,6 +57,7 @@ interface StorefrontViewProps {
   onDecodeVin: (rawVin: string) => void;
   onUpdateVinDetails: (patch: Partial<Pick<ActiveVinVehicle, 'make' | 'model' | 'engine' | 'customNote'>>) => void;
   onClearVin: () => void;
+  laximoCatalogConfigured?: boolean;
   loading: boolean;
   searchError: string | null;
   onOpenProduct: (product: PublicProduct) => void;
@@ -118,6 +119,7 @@ export function StorefrontView({
   onDecodeVin,
   onUpdateVinDetails,
   onClearVin,
+  laximoCatalogConfigured = false,
   loading,
   searchError,
   onOpenProduct,
@@ -746,83 +748,92 @@ export function StorefrontView({
           </div>
         )}
 
-        {/* Active decoded VIN vehicle banner */}
+        {/* Active decoded VIN two-column B2B workspace */}
         {activeVin ? (
-          <VinVehicleCard
+          <VinCatalogWorkspace
             vehicle={activeVin}
+            products={products}
+            productPhotos={productPhotos}
+            searchQuery={searchQuery}
+            loading={loading}
+            laximoCatalogConfigured={laximoCatalogConfigured}
             onUpdateVehicleDetails={onUpdateVinDetails}
             onClearVin={() => {
               setVinDraft('');
               onClearVin();
             }}
             onSearchForVehicle={handleVehiclePartSearch}
+            onOpenProduct={onOpenProduct}
+            onAddToCart={onAddToCart}
           />
-        ) : vinInfo && !vinInfo.valid ? (
-          <div className="mt-5 p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <p className="text-sm font-semibold text-[#991B1B]">
-                VIN <span className="font-mono">{vinInfo.vin}</span>
-              </p>
-              <p className="text-xs text-[#B91C1C] mt-0.5">{vinInfo.note}</p>
-            </div>
-            <button
-              type="button"
-              onClick={handleClearFilters}
-              className="text-xs font-medium text-[#991B1B] hover:underline whitespace-nowrap cursor-pointer self-start sm:self-auto"
-            >
-              Скинути VIN
-            </button>
-          </div>
-        ) : null}
-
-        {searchError && (
-          <div className="mt-6 p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-xl text-sm text-[#B91C1C]">
-            {searchError}
-          </div>
-        )}
-
-        {loading ? (
-          <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div
-                key={i}
-                className="bg-white rounded-xl border border-[#E2E6EC] overflow-hidden animate-pulse"
-              >
-                <div className="aspect-[4/3] bg-[#EAECEF]" />
-                <div className="p-5 space-y-3">
-                  <div className="h-3 w-28 bg-[#EAECEF] rounded" />
-                  <div className="h-5 w-3/4 bg-[#EAECEF] rounded" />
-                  <div className="h-4 w-1/2 bg-[#EAECEF] rounded" />
-                  <div className="h-10 w-full bg-[#EAECEF] rounded-lg mt-4" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : products.length === 0 ? (
-          <div className="mt-8 bg-white rounded-xl border border-[#E2E6EC] p-10 text-center">
-            <p className="text-base font-bold text-[#111827]">
-              {searchQuery.trim()
-                ? 'За вашим запитом нічого не знайдено'
-                : 'У цій категорії на складі зараз немає позицій у наявності'}
-            </p>
-            <p className="text-sm text-[#5B6472] mt-1.5 max-w-md mx-auto">
-              {searchQuery.trim()
-                ? 'Спробуйте ввести коротший OEM-артикул без пробілів або перевірити іншу назву деталі.'
-                : 'Скористайтеся рядком пошуку за OEM-артикулом, назвою або 17-значним VIN-кодом, щоб перевірити актуальні пропозиції під замовлення.'}
-            </p>
-            <button
-              type="button"
-              onClick={handleClearFilters}
-              className="mt-5 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
-            >
-              {selectedCategory !== 'all' || searchQuery.trim() ? 'Показати товари зі складу' : 'Оновити список'}
-            </button>
-          </div>
         ) : (
-          <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {products.map((product) => {
-              const photoSrc = resolveProductPhotoSrc(product, productPhotos);
-              return (
+          <>
+            {vinInfo && !vinInfo.valid && (
+              <div className="mt-5 p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-[#991B1B]">
+                    VIN <span className="font-mono">{vinInfo.vin}</span>
+                  </p>
+                  <p className="text-xs text-[#B91C1C] mt-0.5">{vinInfo.note}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="text-xs font-medium text-[#991B1B] hover:underline whitespace-nowrap cursor-pointer self-start sm:self-auto"
+                >
+                  Скинути VIN
+                </button>
+              </div>
+            )}
+
+            {searchError && (
+              <div className="mt-6 p-4 bg-[#FEF2F2] border border-[#FECACA] rounded-xl text-sm text-[#B91C1C]">
+                {searchError}
+              </div>
+            )}
+
+            {loading ? (
+              <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="bg-white rounded-xl border border-[#E2E6EC] overflow-hidden animate-pulse"
+                  >
+                    <div className="aspect-[4/3] bg-[#EAECEF]" />
+                    <div className="p-5 space-y-3">
+                      <div className="h-3 w-28 bg-[#EAECEF] rounded" />
+                      <div className="h-5 w-3/4 bg-[#EAECEF] rounded" />
+                      <div className="h-4 w-1/2 bg-[#EAECEF] rounded" />
+                      <div className="h-10 w-full bg-[#EAECEF] rounded-lg mt-4" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : products.length === 0 ? (
+              <div className="mt-8 bg-white rounded-xl border border-[#E2E6EC] p-10 text-center">
+                <p className="text-base font-bold text-[#111827]">
+                  {searchQuery.trim()
+                    ? 'За вашим запитом нічого не знайдено'
+                    : 'У цій категорії на складі зараз немає позицій у наявності'}
+                </p>
+                <p className="text-sm text-[#5B6472] mt-1.5 max-w-md mx-auto">
+                  {searchQuery.trim()
+                    ? 'Спробуйте ввести коротший OEM-артикул без пробілів або перевірити іншу назву деталі.'
+                    : 'Скористайтеся рядком пошуку за OEM-артикулом, назвою або 17-значним VIN-кодом, щоб перевірити актуальні пропозиції під замовлення.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  className="mt-5 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
+                >
+                  {selectedCategory !== 'all' || searchQuery.trim() ? 'Показати товари зі складу' : 'Оновити список'}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                {products.map((product) => {
+                  const photoSrc = resolveProductPhotoSrc(product, productPhotos);
+                  return (
               <article
                 key={product.id}
                 className="bg-white rounded-xl border border-[#E2E6EC] overflow-hidden flex flex-col hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
@@ -916,8 +927,10 @@ export function StorefrontView({
                 </div>
               </article>
               );
-            })}
-          </div>
+              })}
+              </div>
+            )}
+          </>
         )}
       </section>
 

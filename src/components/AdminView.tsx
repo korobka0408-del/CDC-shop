@@ -88,6 +88,8 @@ export function AdminView({
   const [autonovaLogin, setAutonovaLogin] = useState('');
   const [autonovaPassword, setAutonovaPassword] = useState('');
   const [autonovaClientId, setAutonovaClientId] = useState('');
+  const [laximoApiUrl, setLaximoApiUrl] = useState('');
+  const [laximoApiKey, setLaximoApiKey] = useState('');
   const [googleOAuthClientId, setGoogleOAuthClientId] = useState('');
   const [storefrontDraft, setStorefrontDraft] = useState<StorefrontConfig | null>(null);
 
@@ -143,7 +145,15 @@ export function AdminView({
       setSettings(s);
       setMarkupPercent(String(s.markupPercent));
       setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
-      setWarehouseScriptUrl(s.warehouseScriptUrl || '');
+      const serverWarehouseUrl = (s.warehouseScriptUrl || '').trim();
+      setWarehouseScriptUrl(serverWarehouseUrl);
+      if (serverWarehouseUrl) {
+        try {
+          localStorage.setItem('cdc_warehouse_script_url', serverWarehouseUrl);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
       setUniqueTradeApiUrl(s.uniqueTradeApiUrl || '');
       setUniqueTradeLogin(s.uniqueTradeLogin || '');
       setUniqueTradeApiKey('');
@@ -153,6 +163,8 @@ export function AdminView({
       setAutonovaLogin(s.autonovaLogin || '');
       setAutonovaPassword('');
       setAutonovaClientId(s.autonovaClientId || '');
+      setLaximoApiUrl(s.laximoApiUrl || '');
+      setLaximoApiKey('');
       const cachedClientId = (() => {
         try {
           return (localStorage.getItem('cdc_google_oauth_client_id') || '').trim();
@@ -348,6 +360,8 @@ export function AdminView({
           autonovaLogin,
           autonovaClientId,
           autonovaPassword: autonovaPassword.trim() || undefined,
+          laximoApiUrl: laximoApiUrl.trim(),
+          laximoApiKey: laximoApiKey.trim() || undefined,
           googleOAuthClientId: googleOAuthClientId.trim(),
           storefront: storefrontDraft,
         }),
@@ -454,10 +468,14 @@ export function AdminView({
     }
   };
 
-  const handleClearKey = async (provider: 'uniqueTrade' | 'autonova') => {
+  const handleClearKey = async (provider: 'uniqueTrade' | 'autonova' | 'laximo') => {
     if (!token) return;
     const payload =
-      provider === 'uniqueTrade' ? { clearUniqueTradeKey: true } : { clearAutonovaPassword: true };
+      provider === 'uniqueTrade'
+        ? { clearUniqueTradeKey: true }
+        : provider === 'autonova'
+          ? { clearAutonovaPassword: true }
+          : { clearLaximoKey: true };
     const res = await fetch('/api/admin/settings', {
       method: 'PUT',
       headers: {
@@ -471,7 +489,12 @@ export function AdminView({
       hydrateSettings(data.settings as AdminSettingsResponse);
       setFeedback({
         type: 'ok',
-        text: provider === 'uniqueTrade' ? 'API-ключ Юнік Трейд видалено.' : 'Пароль АвтоНова-Д видалено.',
+        text:
+          provider === 'uniqueTrade'
+            ? 'API-ключ Юнік Трейд видалено.'
+            : provider === 'autonova'
+              ? 'Пароль АвтоНова-Д видалено.'
+              : 'API-ключ Laximo / Parts-Catalogs видалено.',
       });
     }
   };
@@ -828,6 +851,7 @@ export function AdminView({
         <AdminWarehousePhotos
           token={token}
           refreshSignal={photosRefreshSignal}
+          warehouseScriptUrl={warehouseScriptUrl}
           productPhotos={productPhotos}
           onProductPhotosUpdated={onProductPhotosUpdated}
           onPhotosChanged={onCatalogMutated}
@@ -1312,6 +1336,50 @@ export function AdminView({
                         ? `Збережено: ${settings.autonovaPasswordMasked}`
                         : 'Пароль АвтоНова-Д'
                     }
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 bg-[#F8FAFC] border border-[#E2E6EC] rounded-lg space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#111827]">
+                      Каталог оригінальних схем за VIN (Laximo / Parts-Catalogs API)
+                    </h3>
+                    <p className="text-xs text-[#5B6472] mt-0.5">
+                      Після підключення у вікні підбору за VIN автоматично відкриватимуться клікабельні оригінальні креслення вузлів. Ключ зберігається лише на сервері.
+                    </p>
+                  </div>
+                  {settings?.laximoHasKey && (
+                    <button
+                      type="button"
+                      onClick={() => handleClearKey('laximo')}
+                      className="text-xs text-[#B91C1C] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Очистити ключ
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <input
+                    type="url"
+                    value={laximoApiUrl}
+                    onChange={(e) => setLaximoApiUrl(e.target.value)}
+                    placeholder="URL API (напр. https://api.parts-catalogs.com/v1)"
+                    aria-label="URL API каталогу оригінальних схем"
+                    className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                  />
+                  <input
+                    type="password"
+                    value={laximoApiKey}
+                    onChange={(e) => setLaximoApiKey(e.target.value)}
+                    placeholder={
+                      settings?.laximoHasKey
+                        ? `Збережено: ${settings.laximoKeyMasked}`
+                        : 'API-ключ Laximo / Parts-Catalogs'
+                    }
+                    aria-label="API-ключ каталогу оригінальних схем"
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>

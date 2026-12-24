@@ -82,6 +82,8 @@ interface ServerDb {
   autonovaLogin: string;
   autonovaPassword: string;
   autonovaClientId: string;
+  laximoApiUrl: string;
+  laximoApiKey: string;
   googleOAuthClientId: string;
   autotechnicsCsvUpdatedAt: string | null;
   autotechnicsCsvFilename: string | null;
@@ -244,6 +246,8 @@ function createInitialDb(): ServerDb {
     autonovaLogin: '',
     autonovaPassword: '',
     autonovaClientId: '',
+    laximoApiUrl: '',
+    laximoApiKey: '',
     googleOAuthClientId: '',
     autotechnicsCsvUpdatedAt: null,
     autotechnicsCsvFilename: null,
@@ -1471,8 +1475,8 @@ export async function searchCatalog(options: {
     if (!existing) {
       supplierByKey.set(key, rec);
     } else if (
-      rec.deliveryDaysMin < existing.deliveryDaysMin ||
-      (rec.deliveryDaysMin === existing.deliveryDaysMin && rec.wholesalePrice < existing.wholesalePrice)
+      rec.wholesalePrice < existing.wholesalePrice ||
+      (rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin)
     ) {
       supplierByKey.set(key, rec);
     }
@@ -1480,7 +1484,7 @@ export async function searchCatalog(options: {
 
   const supplierMatches = Array.from(supplierByKey.values())
     .filter((r) => !usedIds.has(r.id))
-    .sort((a, b) => a.deliveryDaysMin - b.deliveryDaysMin || a.wholesalePrice - b.wholesalePrice);
+    .sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
 
   return {
     items: [
@@ -1738,6 +1742,9 @@ export function getAdminSettingsResponse(actingAdminId: AdminAccountId): AdminSe
     autotechnicsCsvCount: db.autotechnicsItems.length,
     autotechnicsCsvUpdatedAt: db.autotechnicsCsvUpdatedAt,
     autotechnicsCsvFilename: db.autotechnicsCsvFilename,
+    laximoApiUrl: db.laximoApiUrl || '',
+    laximoHasKey: Boolean(db.laximoApiKey && db.laximoApiKey.length > 0),
+    laximoKeyMasked: maskSecret(db.laximoApiKey || ''),
     googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
     storefront: db.storefront,
     currentAdminAccount: {

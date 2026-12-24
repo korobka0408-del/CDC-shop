@@ -170,6 +170,7 @@ export default function App() {
   const [storefront, setStorefront] = useState<StorefrontConfig>(loadInitialStorefront);
   const [productPhotos, setProductPhotos] = useState<Record<string, string>>(loadCachedProductPhotos);
   const [googleOAuthClientId, setGoogleOAuthClientId] = useState<string>(loadInitialGoogleClientId);
+  const [laximoCatalogConfigured, setLaximoCatalogConfigured] = useState<boolean>(false);
   const [isLoadingSettings, setIsLoadingSettings] = useState(true);
   const [cutoff, setCutoff] = useState(() => getShippingCutoffStatus());
   const [searchQuery, setSearchQuery] = useState('');
@@ -272,6 +273,9 @@ export default function App() {
           const cid = data.googleOAuthClientId.trim();
           setGoogleOAuthClientId(cid);
           persistGoogleClientId(cid);
+        }
+        if (typeof data?.laximoCatalogConfigured === 'boolean') {
+          setLaximoCatalogConfigured(data.laximoCatalogConfigured);
         }
         if (Array.isArray(data?.activeGroups)) {
           setActiveGroups(data.activeGroups as DynamicCatalogGroup[]);
@@ -493,6 +497,27 @@ export default function App() {
     setActiveQuickChips(null);
   }, []);
 
+  const handleProductPhotosUpdated = useCallback((next: Record<string, string>) => {
+    setProductPhotos(next);
+    saveCachedProductPhotos(next);
+  }, []);
+
+  const handleGoogleOAuthClientIdUpdated = useCallback((cid: string) => {
+    setGoogleOAuthClientId(cid);
+    persistGoogleClientId(cid);
+  }, []);
+
+  const handleStorefrontUpdated = useCallback((next: StorefrontConfig) => {
+    setStorefront(next);
+    persistStorefrontCache(next);
+    setIsLoadingSettings(false);
+  }, []);
+
+  const handleCatalogMutated = useCallback(() => {
+    loadStorefrontConfig();
+    fetchSearch(searchQuery, selectedCategory, selectedGroup);
+  }, [loadStorefrontConfig, fetchSearch, searchQuery, selectedCategory, selectedGroup]);
+
   const cartCount = cart.reduce((sum, it) => sum + it.quantity, 0);
 
   return (
@@ -531,23 +556,10 @@ export default function App() {
       {isAdminRoute ? (
         <AdminView
           productPhotos={productPhotos}
-          onProductPhotosUpdated={(next) => {
-            setProductPhotos(next);
-            saveCachedProductPhotos(next);
-          }}
-          onGoogleOAuthClientIdUpdated={(cid) => {
-            setGoogleOAuthClientId(cid);
-            persistGoogleClientId(cid);
-          }}
-          onStorefrontUpdated={(next) => {
-            setStorefront(next);
-            persistStorefrontCache(next);
-            setIsLoadingSettings(false);
-          }}
-          onCatalogMutated={() => {
-            loadStorefrontConfig();
-            fetchSearch(searchQuery, selectedCategory, selectedGroup);
-          }}
+          onProductPhotosUpdated={handleProductPhotosUpdated}
+          onGoogleOAuthClientIdUpdated={handleGoogleOAuthClientIdUpdated}
+          onStorefrontUpdated={handleStorefrontUpdated}
+          onCatalogMutated={handleCatalogMutated}
         />
       ) : (
         <StorefrontView
@@ -577,6 +589,7 @@ export default function App() {
           onDecodeVin={handleDecodeVin}
           onUpdateVinDetails={handleUpdateVinDetails}
           onClearVin={handleClearVin}
+          laximoCatalogConfigured={laximoCatalogConfigured}
           loading={loading}
           searchError={searchError}
           onOpenProduct={setActiveProduct}

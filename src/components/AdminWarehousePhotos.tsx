@@ -13,13 +13,171 @@ import {
 interface AdminWarehousePhotosProps {
   token: string;
   refreshSignal: number;
+  warehouseScriptUrl?: string;
   productPhotos: Record<string, string>;
   onProductPhotosUpdated: (next: Record<string, string>) => void;
   onPhotosChanged: () => void;
 }
 
 const INVALID_IMAGE_URL_WARNING = 'Вставте пряме посилання на зображення (.jpg, .png, .webp)';
+const WAREHOUSE_ITEMS_CACHE_KEY = 'cdc_warehouse_items_v1';
+const WAREHOUSE_SCRIPT_URL_CACHE_KEY = 'cdc_warehouse_script_url';
 const MAX_DIMENSION = 480;
+
+function loadCachedWarehouseItems(): AdminWarehouseItem[] {
+  try {
+    const raw = localStorage.getItem(WAREHOUSE_ITEMS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (it): it is AdminWarehouseItem =>
+        Boolean(it) && typeof it === 'object' && typeof it.id === 'string' && typeof it.sku === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedWarehouseItems(items: AdminWarehouseItem[]) {
+  try {
+    localStorage.setItem(WAREHOUSE_ITEMS_CACHE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readCachedWarehouseScriptUrl(propUrl?: string): string {
+  const fromProp = (propUrl || '').trim();
+  if (fromProp) return fromProp;
+  try {
+    return (localStorage.getItem(WAREHOUSE_SCRIPT_URL_CACHE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function toNumber(raw: unknown): number {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  if (typeof raw !== 'string') return 0;
+  const cleaned = raw.replace(/\s+/g, '').replace(',', '.').replace(/[^0-9.-]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function pickField(row: Record<string, unknown>, keys: string[]): string {
+  const entries = Object.entries(row).map(([k, v]) => [k.toLowerCase().trim(), v] as const);
+  for (const wanted of keys) {
+    const hit = entries.find(([k]) => k === wanted || k.includes(wanted));
+    if (hit && hit[1] !== undefined && hit[1] !== null && String(hit[1]).trim() !== '') {
+      return String(hit[1]).trim();
+    }
+  }
+  return '';
+}
+
+function extractRawWarehouseRows(payload: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(payload)) {
+    return payload.filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null);
+  }
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as Record<string, unknown>;
+  if (Array.isArray(obj.warehouse)) {
+    return obj.warehouse.filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null);
+  }
+  if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+    const nested = obj.data as Record<string, unknown>;
+    if (Array.isArray(nested.warehouse)) {
+      return nested.warehouse.filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null);
+    }
+    for (const key of ['items', 'rows', 'products', 'results', 'sklad']) {
+      if (Array.isArray(nested[key])) {
+        return (nested[key] as unknown[]).filter(
+          (r): r is Record<string, unknown> => typeof r === 'object' && r !== null
+        );
+      }
+    }
+  }
+  for (const key of ['items', 'data', 'rows', 'products', 'results', 'sklad']) {
+    if (Array.isArray(obj[key])) {
+      return (obj[key] as unknown[]).filter(
+        (r): r is Record<string, unknown> => typeof r === 'object' && r !== null
+      );
+    }
+  }
+  return [];
+}
+
+function mapDirectWarehouseRows(
+  rows: Array<Record<string, unknown>>,
+  photos: Record<string, string>
+): AdminWarehouseItem[] {
+  const mapped: AdminWarehouseItem[] = [];
+  rows.forEach((item, idx) => {
+    const rawSku =
+      typeof item.sku === 'string' || typeof item.sku === 'number' ? String(item.sku).trim() : '';
+    const rawId =
+      typeof item.id === 'string' || typeof item.id === 'number' ? String(item.id).trim() : '';
+    const skuSource = rawSku || rawId || pickField(item, ['sku', 'id', 'артикул', 'article', 'code', 'код']);
+    const rawTitle =
+      (typeof item.name === 'string' && item.name.trim()) ||
+      (typeof item.title === 'string' && item.title.trim()) ||
+      pickField(item, ['name', 'title', 'назва', 'найменування']);
+    if (!skuSource && !rawTitle) return;
+
+    const cleanSku = (skuSource || `CDC-${idx + 1}`).toUpperCase().replace(/\s+/g, '');
+    const brand =
+      (typeof item.brand === 'string' && item.brand.trim()) ||
+      pickField(item, ['brand', 'бренд', 'виробник']) ||
+      'CDC';
+    const title = rawTitle || `${brand} ${cleanSku}`;
+    const hasExplicitStockFields = item.stockQty !== undefined || item.reservedQty !== undefined;
+    const stock = hasExplicitStockFields
+      ? Math.max(0, Math.round(toNumber(item.stockQty) - toNumber(item.reservedQty)))
+      : Math.max(
+          0,
+          Math.round(
+            toNumber(
+              pickField(item, ['stock', 'qty', 'quantity', 'залишок', 'наявність', 'кількість', 'count', 'rest'])
+            )
+          )
+        );
+    const salePriceRaw =
+      item.salePrice !== undefined ? toNumber(item.salePrice) : toNumber(item.price);
+    const price =
+      salePriceRaw > 0
+        ? Math.round(salePriceRaw)
+        : Math.round(
+            toNumber(pickField(item, ['saleprice', 'retailprice', 'retail_price', 'роздріб', 'price', 'ціна']))
+          );
+    const baseSalePriceRaw = toNumber(item.baseSalePrice);
+    const discountPercentRaw = toNumber(item.discountPercent);
+    const discountTitleRaw =
+      typeof item.discountTitle === 'string' ? item.discountTitle.trim() : '';
+    const rawImage =
+      typeof item.imageUrl === 'string'
+        ? item.imageUrl.trim()
+        : pickField(item, ['imageurl', 'image', 'photo', 'img']);
+    const safeId = `wh-${rawId || cleanSku}-${idx}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    const customPhotoUrl = (photos[cleanSku] || photos[safeId] || '').trim();
+
+    mapped.push({
+      id: safeId,
+      sku: cleanSku,
+      brand,
+      title,
+      price,
+      baseSalePrice: baseSalePriceRaw > 0 ? Math.round(baseSalePriceRaw) : undefined,
+      discountPercent: discountPercentRaw > 0 ? Math.round(discountPercentRaw) : undefined,
+      discountTitle: discountTitleRaw || undefined,
+      stock,
+      sourceImageUrl: rawImage,
+      customPhotoUrl,
+      effectivePhotoUrl: customPhotoUrl || rawImage,
+    });
+  });
+  return mapped;
+}
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   const objectUrl = URL.createObjectURL(file);
@@ -91,57 +249,118 @@ function getEffectiveItemPhoto(
 export function AdminWarehousePhotos({
   token,
   refreshSignal,
+  warehouseScriptUrl,
   productPhotos,
   onProductPhotosUpdated,
   onPhotosChanged,
 }: AdminWarehousePhotosProps) {
-  const [items, setItems] = useState<AdminWarehouseItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCachedItems = useMemo(() => loadCachedWarehouseItems(), []);
+  const [items, setItems] = useState<AdminWarehouseItem[]>(initialCachedItems);
+  const [loading, setLoading] = useState<boolean>(initialCachedItems.length === 0);
   const [search, setSearch] = useState('');
-  const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
+  const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>(() => {
+    const drafts: Record<string, string> = {};
+    const cachedPhotos = loadCachedProductPhotos();
+    initialCachedItems.forEach((it) => {
+      const effective = getEffectiveItemPhoto(it, cachedPhotos);
+      drafts[it.id] = effective.startsWith('data:') ? '' : effective;
+    });
+    return drafts;
+  });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const onProductPhotosUpdatedRef = useRef(onProductPhotosUpdated);
+  onProductPhotosUpdatedRef.current = onProductPhotosUpdated;
+  const warehouseScriptUrlRef = useRef(warehouseScriptUrl);
+  warehouseScriptUrlRef.current = warehouseScriptUrl;
+
+  const hydrateList = useCallback((list: AdminWarehouseItem[], mergedPhotos: Record<string, string>) => {
+    saveCachedWarehouseItems(list);
+    setItems(list);
+    setUrlDrafts((prev) => {
+      const next: Record<string, string> = { ...prev };
+      list.forEach((it) => {
+        if (next[it.id] !== undefined) return;
+        const effective = getEffectiveItemPhoto(it, mergedPhotos);
+        next[it.id] = effective.startsWith('data:') ? '' : effective;
+      });
+      return next;
+    });
+    setFailedPreviewSrc({});
+  }, []);
 
   const fetchItems = useCallback(async () => {
-    setLoading(true);
+    const cachedList = loadCachedWarehouseItems();
+    if (cachedList.length === 0) {
+      setLoading(true);
+    }
+
+    let loaded = false;
     try {
       const res = await fetch('/api/admin/warehouse-items', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Не вдалося завантажити товари складу.' });
-        return;
-      }
-      const list = (data.items || []) as AdminWarehouseItem[];
-      const mergedPhotos = mergeProductPhotos(
-        loadCachedProductPhotos(),
-        data.productPhotos as Record<string, unknown> | undefined
-      );
-      saveCachedProductPhotos(mergedPhotos);
-      onProductPhotosUpdated(mergedPhotos);
+      if (res.ok) {
+        const data = await res.json();
+        const list = (data.items || []) as AdminWarehouseItem[];
+        const mergedPhotos = mergeProductPhotos(
+          loadCachedProductPhotos(),
+          data.productPhotos as Record<string, unknown> | undefined
+        );
+        saveCachedProductPhotos(mergedPhotos);
+        onProductPhotosUpdatedRef.current(mergedPhotos);
 
-      setItems(list);
-      setUrlDrafts((prev) => {
-        const next: Record<string, string> = { ...prev };
-        list.forEach((it) => {
-          const effective = getEffectiveItemPhoto(it, mergedPhotos);
-          next[it.id] = effective.startsWith('data:') ? '' : effective;
-        });
-        return next;
-      });
-      setFailedPreviewSrc({});
+        if (list.length > 0) {
+          hydrateList(list, mergedPhotos);
+          loaded = true;
+        }
+      }
     } catch {
-      setFeedback({ type: 'err', text: 'Помилка зʼєднання при завантаженні складу.' });
-    } finally {
-      setLoading(false);
+      // Fall through to direct Google Apps Script fetch below
     }
-  }, [token, onProductPhotosUpdated]);
+
+    if (!loaded) {
+      const directUrl = readCachedWarehouseScriptUrl(warehouseScriptUrlRef.current);
+      if (directUrl) {
+        try {
+          const directRes = await fetch(directUrl);
+          if (directRes.ok) {
+            const payload = await directRes.json();
+            const rawRows = extractRawWarehouseRows(payload);
+            const cachedPhotos = loadCachedProductPhotos();
+            const mapped = mapDirectWarehouseRows(rawRows, cachedPhotos);
+            if (mapped.length > 0) {
+              hydrateList(mapped, cachedPhotos);
+              loaded = true;
+            }
+          }
+        } catch {
+          // Leave existing cached items intact and show gentle error if none exist
+        }
+      }
+    }
+
+    if (!loaded && cachedList.length === 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Не вдалося завантажити товари складу. Перевірте URL Google Apps Script у розділі «Налаштування та інтеграції».',
+      });
+    }
+  }, [token, hydrateList]);
 
   useEffect(() => {
-    fetchItems();
+    let active = true;
+    fetchItems().finally(() => {
+      if (active) {
+        setLoading(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchItems, refreshSignal]);
 
   const savePhoto = async (item: AdminWarehouseItem, photoUrl: string, successText: string) => {
@@ -172,14 +391,13 @@ export function AdminWarehousePhotos({
         return;
       }
 
-      // Immediately persist in localStorage['cdc_product_photos'] and React state
       const baseMap = mergeProductPhotos(
         loadCachedProductPhotos(),
         data.productPhotos as Record<string, unknown> | undefined
       );
       const nextMap = applyPhotoEntryToMap(baseMap, item.sku, item.id, cleanUrl);
       saveCachedProductPhotos(nextMap);
-      onProductPhotosUpdated(nextMap);
+      onProductPhotosUpdatedRef.current(nextMap);
 
       const updatedList = ((data.items || items) as AdminWarehouseItem[]).map((it) => {
         if (it.id !== item.id) return it;
@@ -189,6 +407,7 @@ export function AdminWarehousePhotos({
           effectivePhotoUrl: cleanUrl,
         };
       });
+      saveCachedWarehouseItems(updatedList);
       setItems(updatedList);
       setUrlDrafts((prev) => ({
         ...prev,
@@ -290,7 +509,7 @@ export function AdminWarehousePhotos({
         )}
       </section>
 
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="bg-white border border-[#E2E6EC] rounded-xl p-8 text-center text-sm text-[#5B6472]">
           Завантаження списку товарів складу...
         </div>

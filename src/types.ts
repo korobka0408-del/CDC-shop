@@ -272,6 +272,9 @@ export interface AdminSettingsResponse {
   autotechnicsCsvCount: number;
   autotechnicsCsvUpdatedAt: string | null;
   autotechnicsCsvFilename: string | null;
+  laximoApiUrl: string;
+  laximoHasKey: boolean;
+  laximoKeyMasked: string;
   googleOAuthClientId: string;
   storefront: StorefrontConfig;
   currentAdminAccount: AdminAccountPublic;

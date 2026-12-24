@@ -1316,6 +1316,8 @@ function createInitialDb() {
     autonovaLogin: "",
     autonovaPassword: "",
     autonovaClientId: "",
+    laximoApiUrl: "",
+    laximoApiKey: "",
     googleOAuthClientId: "",
     autotechnicsCsvUpdatedAt: null,
     autotechnicsCsvFilename: null,
@@ -2278,11 +2280,11 @@ async function searchCatalog(options) {
     const existing = supplierByKey.get(key);
     if (!existing) {
       supplierByKey.set(key, rec);
-    } else if (rec.deliveryDaysMin < existing.deliveryDaysMin || rec.deliveryDaysMin === existing.deliveryDaysMin && rec.wholesalePrice < existing.wholesalePrice) {
+    } else if (rec.wholesalePrice < existing.wholesalePrice || rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin) {
       supplierByKey.set(key, rec);
     }
   }
-  const supplierMatches = Array.from(supplierByKey.values()).filter((r) => !usedIds.has(r.id)).sort((a, b) => a.deliveryDaysMin - b.deliveryDaysMin || a.wholesalePrice - b.wholesalePrice);
+  const supplierMatches = Array.from(supplierByKey.values()).filter((r) => !usedIds.has(r.id)).sort((a, b) => a.wholesalePrice - b.wholesalePrice || a.deliveryDaysMin - b.deliveryDaysMin);
   return {
     items: [
       ...warehouseMatches.map((r) => toPublicProduct(r, db.markupPercent)),
@@ -2507,6 +2509,9 @@ function getAdminSettingsResponse(actingAdminId) {
     autotechnicsCsvCount: db.autotechnicsItems.length,
     autotechnicsCsvUpdatedAt: db.autotechnicsCsvUpdatedAt,
     autotechnicsCsvFilename: db.autotechnicsCsvFilename,
+    laximoApiUrl: db.laximoApiUrl || "",
+    laximoHasKey: Boolean(db.laximoApiKey && db.laximoApiKey.length > 0),
+    laximoKeyMasked: maskSecret(db.laximoApiKey || ""),
     googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
     storefront: db.storefront,
     currentAdminAccount: {
@@ -2761,7 +2766,8 @@ async function handler(req, res) {
         activeGroups: groups,
         warehouseTotalInStock: totalInStock,
         productPhotos: getPublicProductPhotos(),
-        googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim()
+        googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
+        laximoCatalogConfigured: Boolean(db.laximoApiUrl && db.laximoApiKey)
       });
       return;
     }
@@ -3057,6 +3063,24 @@ async function handler(req, res) {
         }
         if (typeof body.googleOAuthClientId === "string") {
           db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
+        }
+        if (typeof body.laximoApiUrl === "string") {
+          const trimmed = body.laximoApiUrl.trim();
+          if (trimmed) {
+            const check = validateExternalUrl(trimmed);
+            if (!check.ok) {
+              sendJson(res, 400, {
+                error: `URL API \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0443 \u0441\u0445\u0435\u043C (Laximo / Parts-Catalogs): ${check.error}`
+              });
+              return;
+            }
+          }
+          db.laximoApiUrl = trimmed;
+        }
+        if (typeof body.laximoApiKey === "string" && body.laximoApiKey.trim() !== "") {
+          db.laximoApiKey = body.laximoApiKey.trim();
+        } else if (body.clearLaximoKey === true) {
+          db.laximoApiKey = "";
         }
         if (body.storefront && typeof body.storefront === "object") {
           const sf = body.storefront;

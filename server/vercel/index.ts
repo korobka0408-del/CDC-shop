@@ -156,6 +156,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         warehouseTotalInStock: totalInStock,
         productPhotos: getPublicProductPhotos(),
         googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
+        laximoCatalogConfigured: Boolean(db.laximoApiUrl && db.laximoApiKey),
       });
       return;
     }
@@ -494,6 +495,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         }
         if (typeof body.googleOAuthClientId === 'string') {
           db.googleOAuthClientId = body.googleOAuthClientId.trim().slice(0, 200);
+        }
+        if (typeof body.laximoApiUrl === 'string') {
+          const trimmed = body.laximoApiUrl.trim();
+          if (trimmed) {
+            const check = validateExternalUrl(trimmed);
+            if (!check.ok) {
+              sendJson(res, 400, {
+                error: `URL API каталогу схем (Laximo / Parts-Catalogs): ${check.error}`,
+              });
+              return;
+            }
+          }
+          db.laximoApiUrl = trimmed;
+        }
+        if (typeof body.laximoApiKey === 'string' && body.laximoApiKey.trim() !== '') {
+          db.laximoApiKey = body.laximoApiKey.trim();
+        } else if (body.clearLaximoKey === true) {
+          db.laximoApiKey = '';
         }
 
         if (body.storefront && typeof body.storefront === 'object') {
