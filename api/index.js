@@ -759,27 +759,27 @@ async function fetchAdminAccountsFromStoreSheet(scriptUrl, timeoutMs = 4e3) {
 }
 var UTR_TOKEN_CACHE = /* @__PURE__ */ new Map();
 var UTR_TOKEN_TTL_MS = 25 * 60 * 1e3;
-var UTR_BASE = "https://order.utr.ua/api";
-var AUTONOVA_AUTH = "https://api.autonovad.ua/dev/api/v1/auth/token";
+var UTR_BROWSER_FINGERPRINT = "cdc_shop_web_client_01";
+var UTR_USER_AGENT = "CarDreamCustomShop/1.0";
+var UTR_ORIGIN = "https://order24-api.utr.ua";
+var UTR_BASE = UTR_ORIGIN;
+var AUTONOVA_AUTH = "https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token";
 var AUTONOVA_BASE = "https://api.autonovad.ua/dev/api/v1";
+var AUTONOVA_KEYCLOAK_CLIENT_ID = "and-gateway-swagger-client";
 function isUtrHostname(hostname) {
   const host = hostname.toLowerCase();
   return host === "utr.ua" || host.endsWith(".utr.ua");
 }
 function normalizeUtrBaseUrl(rawUrl) {
   const trimmed = (rawUrl || "").trim();
-  if (!trimmed) return UTR_BASE;
+  if (!trimmed) return UTR_ORIGIN;
   const check = validateExternalUrl(trimmed);
-  if (!check.ok) return UTR_BASE;
+  if (!check.ok) return UTR_ORIGIN;
   const host = check.url.hostname.toLowerCase();
-  if (isUtrHostname(host) && !host.includes("order.") && !host.includes("order24")) {
-    return UTR_BASE;
+  if (isUtrHostname(host)) {
+    return UTR_ORIGIN;
   }
-  const cleanPath = check.url.pathname.replace(/\/+$/, "");
-  if (isUtrHostname(host) && (!cleanPath || cleanPath === "/")) {
-    return `${check.url.origin}/api`;
-  }
-  return `${check.url.origin}${cleanPath}`;
+  return UTR_ORIGIN;
 }
 function normalizeAutonovaUrls(rawAuthUrl, rawCatalogUrl) {
   let authUrl = AUTONOVA_AUTH;
@@ -788,7 +788,7 @@ function normalizeAutonovaUrls(rawAuthUrl, rawCatalogUrl) {
     const check = validateExternalUrl(rawAuthUrl.trim());
     if (check.ok) {
       const host = check.url.hostname.toLowerCase();
-      if (host.startsWith("api.") || !host.includes("autonovad.ua")) {
+      if (host === "auth.autonovad.ua" || !host.includes("autonovad.ua")) {
         authUrl = check.url.toString();
       }
     }
@@ -977,29 +977,24 @@ function mapUtrRow(row, idx) {
     image
   };
 }
-function buildUtrEndpoints(parsedUrl, articleToken) {
-  const normalizedBase = normalizeUtrBaseUrl(parsedUrl.toString());
-  const normalizedParsed = new URL(normalizedBase);
-  const origin = normalizedParsed.origin;
-  const uniq = (list) => Array.from(new Set(list.filter(Boolean)));
+function buildUtrEndpoints(_parsedUrl, articleToken) {
+  const origin = UTR_ORIGIN;
   const enc = encodeURIComponent(articleToken);
-  const loginUrls = uniq([
-    `${normalizedBase}/login_check`,
-    `${UTR_BASE}/login_check`,
-    `${origin}/api/login_check`
-  ]);
-  const searchUrls = uniq([
-    `${normalizedBase}/wares/search?query=${enc}`,
-    `${normalizedBase}/wares?article=${enc}`,
-    `${UTR_BASE}/wares/search?query=${enc}`,
-    `${UTR_BASE}/wares?article=${enc}`,
-    `${normalizedBase}/search/${enc}`,
-    `${normalizedBase}/search/${enc}?info=1`
-  ]);
-  return { origin, loginUrls, searchUrls };
+  const loginUrls = [
+    `${UTR_ORIGIN}/api/login_check?browser_fingerprint=${encodeURIComponent(UTR_BROWSER_FINGERPRINT)}`,
+    `${UTR_ORIGIN}/api/login_check`
+  ];
+  const postSearchUrl = `${UTR_ORIGIN}/api/search`;
+  const getSearchUrls = [
+    `${UTR_ORIGIN}/api/search/${enc}`,
+    `${UTR_ORIGIN}/api/search/${enc}?info=1`,
+    `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
+    `${UTR_ORIGIN}/api/wares?article=${enc}`
+  ];
+  return { origin, loginUrls, postSearchUrl, getSearchUrls };
 }
 async function acquireUtrBearerTokenDetailed(origin, loginUrls, login, passwordOrToken, bypassCache = false) {
-  const cacheKey = `${origin}|${login}`;
+  const cacheKey = `${origin}|${login.trim().toLowerCase()}`;
   if (!bypassCache) {
     const cached = UTR_TOKEN_CACHE.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -1010,16 +1005,17 @@ async function acquireUtrBearerTokenDetailed(origin, loginUrls, login, passwordO
   let lastError = "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043F\u0456\u0434\u043A\u043B\u044E\u0447\u0438\u0442\u0438\u0441\u044F \u0434\u043E \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.";
   for (const loginUrl of loginUrls) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5e3);
+    const timer = setTimeout(() => controller.abort(), 6e3);
     try {
       const res = await fetch(loginUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Accept: "application/json"
+          Accept: "application/json",
+          "User-Agent": UTR_USER_AGENT
         },
         body: JSON.stringify({
-          username: login,
+          email: login.trim(),
           password: passwordOrToken
         }),
         signal: controller.signal
@@ -1028,14 +1024,14 @@ async function acquireUtrBearerTokenDetailed(origin, loginUrls, login, passwordO
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
         if (res.status === 401 || res.status === 403) {
-          lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 (${res.status}): \u043D\u0435\u0432\u0456\u0440\u043D\u0438\u0439 \u043B\u043E\u0433\u0456\u043D \u0430\u0431\u043E \u043F\u0430\u0440\u043E\u043B\u044C \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.`;
+          lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 (${res.status}): \u043D\u0435\u0432\u0456\u0440\u043D\u0438\u0439 email/\u043B\u043E\u0433\u0456\u043D \u0430\u0431\u043E \u043F\u0430\u0440\u043E\u043B\u044C \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.`;
         } else {
           lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 (${res.status})${errBody ? `: ${errBody.slice(0, 140)}` : ""}`;
         }
         continue;
       }
       const json = await res.json();
-      const token = typeof json.token === "string" && json.token.trim() ? json.token.trim() : typeof json.access_token === "string" && json.access_token.trim() ? json.access_token.trim() : "";
+      const token = typeof json.token === "string" && json.token.trim() || typeof json.access_token === "string" && json.access_token.trim() || "";
       if (token) {
         UTR_TOKEN_CACHE.set(cacheKey, {
           token,
@@ -1045,12 +1041,121 @@ async function acquireUtrBearerTokenDetailed(origin, loginUrls, login, passwordO
       }
       lastError = "\u0421\u0435\u0440\u0432\u0435\u0440 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434 \u043D\u0435 \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u0432 \u0442\u043E\u043A\u0435\u043D \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457.";
     } catch (err) {
-      lastError = err instanceof Error && err.name === "AbortError" ? "\u041F\u0435\u0440\u0435\u0432\u0438\u0449\u0435\u043D\u043E \u0447\u0430\u0441 \u043E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434 (5 \u0441)." : "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043C\u0435\u0440\u0435\u0436\u0456 \u043F\u0440\u0438 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u0432 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.";
+      lastError = err instanceof Error && err.name === "AbortError" ? "\u041F\u0435\u0440\u0435\u0432\u0438\u0449\u0435\u043D\u043E \u0447\u0430\u0441 \u043E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434 (6 \u0441)." : "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043C\u0435\u0440\u0435\u0436\u0456 \u043F\u0440\u0438 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u0432 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.";
     } finally {
       clearTimeout(timer);
     }
   }
   return { ok: false, status: lastStatus, error: lastError };
+}
+async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken) {
+  const headers = {
+    Authorization: `Bearer ${bearer}`,
+    Accept: "application/json",
+    "User-Agent": UTR_USER_AGENT
+  };
+  let lastError = "";
+  let lastTotalRows = 0;
+  let lastEndpoint = "";
+  const postBodies = [
+    {
+      query: articleToken,
+      article: articleToken,
+      searches: [{ article: articleToken }]
+    },
+    {
+      article: articleToken
+    }
+  ];
+  for (const body of postBodies) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7e3);
+    try {
+      const res = await fetch(postSearchUrl, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      lastEndpoint = postSearchUrl;
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u043E\u0448\u0443\u043A\u0443 UTR (${res.status}) \u043D\u0430 ${postSearchUrl}${errText ? `: ${errText.slice(0, 120)}` : ""}`;
+        if (res.status === 401 || res.status === 403) {
+          break;
+        }
+        continue;
+      }
+      const payload = await res.json();
+      const rows = collectUtrRows(payload);
+      lastTotalRows = rows.length;
+      const mapped = rows.map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
+      if (mapped.length > 0) {
+        return {
+          ok: true,
+          endpointUsed: postSearchUrl,
+          totalRows: rows.length,
+          items: mapped
+        };
+      }
+      lastError = "";
+    } catch (err) {
+      lastError = err instanceof Error && err.name === "AbortError" ? "\u041F\u0435\u0440\u0435\u0432\u0438\u0449\u0435\u043D\u043E \u0447\u0430\u0441 \u043E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u043F\u043E\u0448\u0443\u043A\u0443 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434 (7 \u0441)." : "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043C\u0435\u0440\u0435\u0436\u0456 \u043F\u0440\u0438 POST-\u0437\u0430\u043F\u0438\u0442\u0456 \u043F\u043E\u0448\u0443\u043A\u0443 \u0434\u043E \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  for (const url of getSearchUrls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6e3);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      lastEndpoint = url;
+      if (!res.ok) {
+        if (!lastError) {
+          lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u043E\u0448\u0443\u043A\u0443 UTR (${res.status}) \u043D\u0430 ${url}`;
+        }
+        continue;
+      }
+      const payload = await res.json();
+      const rows = collectUtrRows(payload);
+      lastTotalRows = Math.max(lastTotalRows, rows.length);
+      const mapped = rows.map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
+      if (mapped.length > 0) {
+        return {
+          ok: true,
+          endpointUsed: url,
+          totalRows: rows.length,
+          items: mapped
+        };
+      }
+      lastError = "";
+    } catch (err) {
+      if (!lastError) {
+        lastError = err instanceof Error && err.name === "AbortError" ? "\u041F\u0435\u0440\u0435\u0432\u0438\u0449\u0435\u043D\u043E \u0447\u0430\u0441 \u043E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u043F\u043E\u0448\u0443\u043A\u0443 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434 (6 \u0441)." : "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043C\u0435\u0440\u0435\u0436\u0456 \u043F\u0440\u0438 \u0437\u0430\u043F\u0438\u0442\u0456 \u043F\u043E\u0448\u0443\u043A\u0443 \u0434\u043E \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.";
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  if (lastEndpoint && !lastError) {
+    return {
+      ok: true,
+      endpointUsed: lastEndpoint,
+      totalRows: lastTotalRows,
+      items: []
+    };
+  }
+  return {
+    ok: false,
+    endpointUsed: lastEndpoint || void 0,
+    totalRows: lastTotalRows,
+    items: [],
+    error: lastError || "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043E\u0442\u0440\u0438\u043C\u0430\u0442\u0438 \u0434\u0430\u043D\u0456 \u0432\u0456\u0434 API \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434."
+  };
 }
 async function testUniqueTradeConnection(params) {
   if (!params.apiKey.trim()) {
@@ -1063,7 +1168,7 @@ async function testUniqueTradeConnection(params) {
     return { ok: false, error: `\u041D\u0435\u043A\u043E\u0440\u0435\u043A\u0442\u043D\u0438\u0439 URL API: ${check.error}`, totalRows: 0, inStockCount: 0, items: [] };
   }
   const articleToken = rawQuery.replace(/\s+/g, "");
-  const { origin, loginUrls, searchUrls } = buildUtrEndpoints(check.url, articleToken);
+  const { origin, loginUrls, postSearchUrl, getSearchUrls } = buildUtrEndpoints(check.url, articleToken);
   let bearer = params.apiKey.trim();
   if (params.login.trim()) {
     const authRes = await acquireUtrBearerTokenDetailed(
@@ -1089,60 +1194,14 @@ async function testUniqueTradeConnection(params) {
       bearer = authRes.token;
     }
   }
-  const headers = {
-    Authorization: `Bearer ${bearer}`,
-    Accept: "application/json"
-  };
-  let lastSearchError = "";
-  let lastTotalRows = 0;
-  let lastEndpoint = "";
-  for (const url of searchUrls) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6e3);
-      try {
-        const res = await fetch(url, { headers, signal: controller.signal });
-        lastEndpoint = url;
-        if (!res.ok) {
-          lastSearchError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u043E\u0448\u0443\u043A\u0443 UTR (${res.status}) \u043D\u0430 ${url}`;
-          continue;
-        }
-        const payload = await res.json();
-        const rows = collectUtrRows(payload);
-        lastTotalRows = rows.length;
-        const mapped = rows.map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
-        if (mapped.length > 0) {
-          return {
-            ok: true,
-            endpointUsed: url,
-            totalRows: rows.length,
-            inStockCount: mapped.length,
-            items: mapped
-          };
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch (err) {
-      lastSearchError = err instanceof Error && err.name === "AbortError" ? "\u041F\u0435\u0440\u0435\u0432\u0438\u0449\u0435\u043D\u043E \u0447\u0430\u0441 \u043E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u043F\u043E\u0448\u0443\u043A\u0443 \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434 (6 \u0441)." : "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043C\u0435\u0440\u0435\u0436\u0456 \u043F\u0440\u0438 \u0437\u0430\u043F\u0438\u0442\u0456 \u043F\u043E\u0448\u0443\u043A\u0443 \u0434\u043E \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.";
-    }
-  }
-  if (lastEndpoint && !lastSearchError) {
-    return {
-      ok: true,
-      endpointUsed: lastEndpoint,
-      totalRows: lastTotalRows,
-      inStockCount: 0,
-      items: []
-    };
-  }
+  const searchRes = await executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken);
   return {
-    ok: false,
-    error: lastSearchError || "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043E\u0442\u0440\u0438\u043C\u0430\u0442\u0438 \u0434\u0430\u043D\u0456 \u0432\u0456\u0434 API \u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434.",
-    endpointUsed: lastEndpoint || void 0,
-    totalRows: lastTotalRows,
-    inStockCount: 0,
-    items: []
+    ok: searchRes.ok,
+    error: searchRes.error,
+    endpointUsed: searchRes.endpointUsed,
+    totalRows: searchRes.totalRows,
+    inStockCount: searchRes.items.length,
+    items: searchRes.items
   };
 }
 async function queryUniqueTradeApi(params) {
@@ -1152,59 +1211,26 @@ async function queryUniqueTradeApi(params) {
   const targetUrlStr = normalizeUtrBaseUrl(params.apiUrl);
   const check = validateExternalUrl(targetUrlStr);
   if (!check.ok) return [];
-  const isUtr = isUtrHostname(check.url.hostname);
   const articleToken = rawQuery.replace(/\s+/g, "");
-  if (isUtr) {
-    const { origin, loginUrls, searchUrls } = buildUtrEndpoints(check.url, articleToken);
-    let bearer = params.apiKey;
-    if (params.login) {
-      const authRes = await acquireUtrBearerTokenDetailed(
-        origin,
-        loginUrls,
-        params.login,
-        params.apiKey,
-        false
-      );
-      if (authRes.ok) {
-        bearer = authRes.token;
-      }
+  const { origin, loginUrls, postSearchUrl, getSearchUrls } = buildUtrEndpoints(check.url, articleToken);
+  let bearer = params.apiKey.trim();
+  if (params.login.trim()) {
+    const authRes = await acquireUtrBearerTokenDetailed(
+      origin,
+      loginUrls,
+      params.login.trim(),
+      params.apiKey.trim(),
+      false
+    );
+    if (authRes.ok) {
+      bearer = authRes.token;
     }
-    const headers2 = {
-      Authorization: `Bearer ${bearer}`,
-      Accept: "application/json"
-    };
-    const collected = [];
-    for (const url of searchUrls) {
-      try {
-        const payload2 = await fetchJsonWithTimeout(url, headers2, 6e3);
-        const mapped = collectUtrRows(payload2).map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
-        if (mapped.length > 0) {
-          collected.push(...mapped);
-          break;
-        }
-      } catch {
-      }
-    }
-    if (collected.length === 0 && params.login) {
-      UTR_TOKEN_CACHE.delete(`${origin}|${params.login}`);
-    }
-    return collected;
   }
-  const target = new URL(check.url.toString());
-  target.searchParams.set("q", rawQuery);
-  if (params.login) target.searchParams.set("login", params.login);
-  const headers = {
-    Authorization: `Bearer ${params.apiKey}`,
-    "X-API-Key": params.apiKey,
-    Accept: "application/json"
-  };
-  if (params.login) {
-    headers["X-API-Login"] = params.login;
+  const searchRes = await executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken);
+  if (searchRes.items.length === 0 && params.login.trim()) {
+    UTR_TOKEN_CACHE.delete(`${origin}|${params.login.trim().toLowerCase()}`);
   }
-  const payload = await fetchJsonWithTimeout(target.toString(), headers, 5e3);
-  const utrMapped = collectUtrRows(payload).map((row, idx) => mapUtrRow(row, idx)).filter((r) => r !== null && r.stock > 0);
-  if (utrMapped.length > 0) return utrMapped;
-  return normalizeRows(payload).map((row, idx) => mapExternalRow(row, "\u042E\u043D\u0456\u043A \u0422\u0440\u0435\u0439\u0434", 1, 2, idx)).filter((r) => r !== null && r.stock > 0);
+  return searchRes.items;
 }
 function mapAutonovaRow(row, idx, clientDetail) {
   const merged = clientDetail ? { ...row, ...clientDetail } : row;
@@ -1282,23 +1308,27 @@ async function queryAutonovaApi(params) {
   const authCheck = validateExternalUrl(authUrl);
   if (authCheck.ok) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5e3);
+    const timer = setTimeout(() => controller.abort(), 6e3);
     try {
+      const formBody = new URLSearchParams({
+        grant_type: "password",
+        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
+        username: params.login.trim(),
+        password: params.password
+      });
       const authRes = await fetch(authCheck.url.toString(), {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({
-          login: params.login,
-          username: params.login,
-          password: params.password,
-          clientId: params.clientId || void 0
-        }),
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json"
+        },
+        body: formBody.toString(),
         signal: controller.signal
       });
       if (authRes.ok) {
         const authJson = await authRes.json();
         const dataObj = asRecord(authJson.data);
-        const token = typeof authJson.token === "string" && authJson.token.trim() || typeof authJson.access_token === "string" && authJson.access_token.trim() || typeof authJson.accessToken === "string" && authJson.accessToken.trim() || typeof dataObj?.token === "string" && dataObj.token.trim() || "";
+        const token = typeof authJson.access_token === "string" && authJson.access_token.trim() || typeof authJson.token === "string" && authJson.token.trim() || typeof authJson.accessToken === "string" && authJson.accessToken.trim() || typeof dataObj?.access_token === "string" && dataObj.access_token.trim() || typeof dataObj?.token === "string" && dataObj.token.trim() || "";
         if (token) {
           headers.Authorization = `Bearer ${token}`;
         }

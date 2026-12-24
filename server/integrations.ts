@@ -699,9 +699,14 @@ export async function fetchAdminAccountsFromStoreSheet(
 
 const UTR_TOKEN_CACHE = new Map<string, { token: string; expiresAt: number }>();
 const UTR_TOKEN_TTL_MS = 25 * 60 * 1000;
-export const UTR_BASE = 'https://' + 'order.utr.ua/api';
-export const AUTONOVA_AUTH = 'https://' + 'api.autonovad.ua/dev/api/v1/auth/token';
+const UTR_BROWSER_FINGERPRINT = 'cdc_shop_web_client_01';
+const UTR_USER_AGENT = 'CarDreamCustomShop/1.0';
+export const UTR_ORIGIN = 'https://' + 'order24-api.utr.ua';
+export const UTR_BASE = UTR_ORIGIN;
+export const AUTONOVA_AUTH =
+  'https://' + 'auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token';
 export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
+const AUTONOVA_KEYCLOAK_CLIENT_ID = 'and-gateway-swagger-client';
 
 function isUtrHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
@@ -710,18 +715,15 @@ function isUtrHostname(hostname: string): boolean {
 
 function normalizeUtrBaseUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return UTR_BASE;
+  if (!trimmed) return UTR_ORIGIN;
   const check = validateExternalUrl(trimmed);
-  if (!check.ok) return UTR_BASE;
+  if (!check.ok) return UTR_ORIGIN;
   const host = check.url.hostname.toLowerCase();
-  if (isUtrHostname(host) && !host.includes('order.') && !host.includes('order24')) {
-    return UTR_BASE;
+  // Always route any UniqueTrade / utr.ua host to the verified order24-api origin
+  if (isUtrHostname(host)) {
+    return UTR_ORIGIN;
   }
-  const cleanPath = check.url.pathname.replace(/\/+$/, '');
-  if (isUtrHostname(host) && (!cleanPath || cleanPath === '/')) {
-    return `${check.url.origin}/api`;
-  }
-  return `${check.url.origin}${cleanPath}`;
+  return UTR_ORIGIN;
 }
 
 function normalizeAutonovaUrls(rawAuthUrl: string, rawCatalogUrl: string): {
@@ -735,7 +737,7 @@ function normalizeAutonovaUrls(rawAuthUrl: string, rawCatalogUrl: string): {
     const check = validateExternalUrl(rawAuthUrl.trim());
     if (check.ok) {
       const host = check.url.hostname.toLowerCase();
-      if (host.startsWith('api.') || !host.includes('autonovad.ua')) {
+      if (host === 'auth.autonovad.ua' || !host.includes('autonovad.ua')) {
         authUrl = check.url.toString();
       }
     }
@@ -981,34 +983,30 @@ function mapUtrRow(row: Record<string, unknown>, idx: number): InventoryRecord |
   };
 }
 
-function buildUtrEndpoints(parsedUrl: URL, articleToken: string): {
+function buildUtrEndpoints(_parsedUrl: URL, articleToken: string): {
   origin: string;
   loginUrls: string[];
-  searchUrls: string[];
+  postSearchUrl: string;
+  getSearchUrls: string[];
 } {
-  const normalizedBase = normalizeUtrBaseUrl(parsedUrl.toString());
-  const normalizedParsed = new URL(normalizedBase);
-  const origin = normalizedParsed.origin;
-
-  const uniq = (list: string[]) => Array.from(new Set(list.filter(Boolean)));
+  const origin = UTR_ORIGIN;
   const enc = encodeURIComponent(articleToken);
 
-  const loginUrls = uniq([
-    `${normalizedBase}/login_check`,
-    `${UTR_BASE}/login_check`,
-    `${origin}/api/login_check`,
-  ]);
+  const loginUrls = [
+    `${UTR_ORIGIN}/api/login_check?browser_fingerprint=${encodeURIComponent(UTR_BROWSER_FINGERPRINT)}`,
+    `${UTR_ORIGIN}/api/login_check`,
+  ];
 
-  const searchUrls = uniq([
-    `${normalizedBase}/wares/search?query=${enc}`,
-    `${normalizedBase}/wares?article=${enc}`,
-    `${UTR_BASE}/wares/search?query=${enc}`,
-    `${UTR_BASE}/wares?article=${enc}`,
-    `${normalizedBase}/search/${enc}`,
-    `${normalizedBase}/search/${enc}?info=1`,
-  ]);
+  const postSearchUrl = `${UTR_ORIGIN}/api/search`;
 
-  return { origin, loginUrls, searchUrls };
+  const getSearchUrls = [
+    `${UTR_ORIGIN}/api/search/${enc}`,
+    `${UTR_ORIGIN}/api/search/${enc}?info=1`,
+    `${UTR_ORIGIN}/api/wares/search?query=${enc}`,
+    `${UTR_ORIGIN}/api/wares?article=${enc}`,
+  ];
+
+  return { origin, loginUrls, postSearchUrl, getSearchUrls };
 }
 
 async function acquireUtrBearerTokenDetailed(
@@ -1018,7 +1016,7 @@ async function acquireUtrBearerTokenDetailed(
   passwordOrToken: string,
   bypassCache = false
 ): Promise<{ ok: true; token: string; authUrl: string } | { ok: false; status: number; error: string }> {
-  const cacheKey = `${origin}|${login}`;
+  const cacheKey = `${origin}|${login.trim().toLowerCase()}`;
   if (!bypassCache) {
     const cached = UTR_TOKEN_CACHE.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -1031,16 +1029,17 @@ async function acquireUtrBearerTokenDetailed(
 
   for (const loginUrl of loginUrls) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6000);
     try {
       const res = await fetch(loginUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          'User-Agent': UTR_USER_AGENT,
         },
         body: JSON.stringify({
-          username: login,
+          email: login.trim(),
           password: passwordOrToken,
         }),
         signal: controller.signal,
@@ -1049,7 +1048,7 @@ async function acquireUtrBearerTokenDetailed(
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
         if (res.status === 401 || res.status === 403) {
-          lastError = `Помилка авторизації (${res.status}): невірний логін або пароль Юнік Трейд.`;
+          lastError = `Помилка авторизації (${res.status}): невірний email/логін або пароль Юнік Трейд.`;
         } else {
           lastError = `Помилка авторизації (${res.status})${errBody ? `: ${errBody.slice(0, 140)}` : ''}`;
         }
@@ -1057,11 +1056,9 @@ async function acquireUtrBearerTokenDetailed(
       }
       const json = (await res.json()) as Record<string, unknown>;
       const token =
-        typeof json.token === 'string' && json.token.trim()
-          ? json.token.trim()
-          : typeof json.access_token === 'string' && json.access_token.trim()
-            ? json.access_token.trim()
-            : '';
+        (typeof json.token === 'string' && json.token.trim()) ||
+        (typeof json.access_token === 'string' && json.access_token.trim()) ||
+        '';
       if (token) {
         UTR_TOKEN_CACHE.set(cacheKey, {
           token,
@@ -1073,7 +1070,7 @@ async function acquireUtrBearerTokenDetailed(
     } catch (err) {
       lastError =
         err instanceof Error && err.name === 'AbortError'
-          ? 'Перевищено час очікування авторизації Юнік Трейд (5 с).'
+          ? 'Перевищено час очікування авторизації Юнік Трейд (6 с).'
           : 'Помилка мережі при авторизації в Юнік Трейд.';
     } finally {
       clearTimeout(timer);
@@ -1081,6 +1078,145 @@ async function acquireUtrBearerTokenDetailed(
   }
 
   return { ok: false, status: lastStatus, error: lastError };
+}
+
+async function executeUtrArticleSearch(
+  postSearchUrl: string,
+  getSearchUrls: string[],
+  bearer: string,
+  articleToken: string
+): Promise<{
+  ok: boolean;
+  endpointUsed?: string;
+  totalRows: number;
+  items: InventoryRecord[];
+  error?: string;
+}> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${bearer}`,
+    Accept: 'application/json',
+    'User-Agent': UTR_USER_AGENT,
+  };
+
+  let lastError = '';
+  let lastTotalRows = 0;
+  let lastEndpoint = '';
+
+  // 1) Primary CRM STO method: POST https://order24-api.utr.ua/api/search
+  const postBodies: Array<Record<string, unknown>> = [
+    {
+      query: articleToken,
+      article: articleToken,
+      searches: [{ article: articleToken }],
+    },
+    {
+      article: articleToken,
+    },
+  ];
+
+  for (const body of postBodies) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(postSearchUrl, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      lastEndpoint = postSearchUrl;
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastError = `Помилка пошуку UTR (${res.status}) на ${postSearchUrl}${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+        if (res.status === 401 || res.status === 403) {
+          break;
+        }
+        continue;
+      }
+      const payload = (await res.json()) as unknown;
+      const rows = collectUtrRows(payload);
+      lastTotalRows = rows.length;
+      const mapped = rows
+        .map((row, idx) => mapUtrRow(row, idx))
+        .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
+      if (mapped.length > 0) {
+        return {
+          ok: true,
+          endpointUsed: postSearchUrl,
+          totalRows: rows.length,
+          items: mapped,
+        };
+      }
+      lastError = '';
+    } catch (err) {
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Перевищено час очікування пошуку Юнік Трейд (7 с).'
+          : 'Помилка мережі при POST-запиті пошуку до Юнік Трейд.';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2) Fallback GET endpoints
+  for (const url of getSearchUrls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      lastEndpoint = url;
+      if (!res.ok) {
+        if (!lastError) {
+          lastError = `Помилка пошуку UTR (${res.status}) на ${url}`;
+        }
+        continue;
+      }
+      const payload = (await res.json()) as unknown;
+      const rows = collectUtrRows(payload);
+      lastTotalRows = Math.max(lastTotalRows, rows.length);
+      const mapped = rows
+        .map((row, idx) => mapUtrRow(row, idx))
+        .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
+      if (mapped.length > 0) {
+        return {
+          ok: true,
+          endpointUsed: url,
+          totalRows: rows.length,
+          items: mapped,
+        };
+      }
+      lastError = '';
+    } catch (err) {
+      if (!lastError) {
+        lastError =
+          err instanceof Error && err.name === 'AbortError'
+            ? 'Перевищено час очікування пошуку Юнік Трейд (6 с).'
+            : 'Помилка мережі при запиті пошуку до Юнік Трейд.';
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (lastEndpoint && !lastError) {
+    return {
+      ok: true,
+      endpointUsed: lastEndpoint,
+      totalRows: lastTotalRows,
+      items: [],
+    };
+  }
+
+  return {
+    ok: false,
+    endpointUsed: lastEndpoint || undefined,
+    totalRows: lastTotalRows,
+    items: [],
+    error: lastError || 'Не вдалося отримати дані від API Юнік Трейд.',
+  };
 }
 
 export async function testUniqueTradeConnection(params: {
@@ -1108,7 +1244,7 @@ export async function testUniqueTradeConnection(params: {
   }
 
   const articleToken = rawQuery.replace(/\s+/g, '');
-  const { origin, loginUrls, searchUrls } = buildUtrEndpoints(check.url, articleToken);
+  const { origin, loginUrls, postSearchUrl, getSearchUrls } = buildUtrEndpoints(check.url, articleToken);
 
   let bearer = params.apiKey.trim();
   if (params.login.trim()) {
@@ -1120,7 +1256,6 @@ export async function testUniqueTradeConnection(params: {
       true
     );
     if (!authRes.ok) {
-      // Allow static JWT tokens (three dot-separated segments) to be tested directly
       const looksLikeJwt = params.apiKey.trim().split('.').length === 3;
       if (!looksLikeJwt) {
         return {
@@ -1137,69 +1272,14 @@ export async function testUniqueTradeConnection(params: {
     }
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${bearer}`,
-    Accept: 'application/json',
-  };
-
-  let lastSearchError = '';
-  let lastTotalRows = 0;
-  let lastEndpoint = '';
-
-  for (const url of searchUrls) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      try {
-        const res = await fetch(url, { headers, signal: controller.signal });
-        lastEndpoint = url;
-        if (!res.ok) {
-          lastSearchError = `Помилка пошуку UTR (${res.status}) на ${url}`;
-          continue;
-        }
-        const payload = (await res.json()) as unknown;
-        const rows = collectUtrRows(payload);
-        lastTotalRows = rows.length;
-        const mapped = rows
-          .map((row, idx) => mapUtrRow(row, idx))
-          .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
-        if (mapped.length > 0) {
-          return {
-            ok: true,
-            endpointUsed: url,
-            totalRows: rows.length,
-            inStockCount: mapped.length,
-            items: mapped,
-          };
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch (err) {
-      lastSearchError =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Перевищено час очікування пошуку Юнік Трейд (6 с).'
-          : 'Помилка мережі при запиті пошуку до Юнік Трейд.';
-    }
-  }
-
-  if (lastEndpoint && !lastSearchError) {
-    return {
-      ok: true,
-      endpointUsed: lastEndpoint,
-      totalRows: lastTotalRows,
-      inStockCount: 0,
-      items: [],
-    };
-  }
-
+  const searchRes = await executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken);
   return {
-    ok: false,
-    error: lastSearchError || 'Не вдалося отримати дані від API Юнік Трейд.',
-    endpointUsed: lastEndpoint || undefined,
-    totalRows: lastTotalRows,
-    inStockCount: 0,
-    items: [],
+    ok: searchRes.ok,
+    error: searchRes.error,
+    endpointUsed: searchRes.endpointUsed,
+    totalRows: searchRes.totalRows,
+    inStockCount: searchRes.items.length,
+    items: searchRes.items,
   };
 }
 
@@ -1218,72 +1298,28 @@ export async function queryUniqueTradeApi(params: {
   const check = validateExternalUrl(targetUrlStr);
   if (!check.ok) return [];
 
-  const isUtr = isUtrHostname(check.url.hostname);
   const articleToken = rawQuery.replace(/\s+/g, '');
+  const { origin, loginUrls, postSearchUrl, getSearchUrls } = buildUtrEndpoints(check.url, articleToken);
 
-  if (isUtr) {
-    const { origin, loginUrls, searchUrls } = buildUtrEndpoints(check.url, articleToken);
-    let bearer = params.apiKey;
-    if (params.login) {
-      const authRes = await acquireUtrBearerTokenDetailed(
-        origin,
-        loginUrls,
-        params.login,
-        params.apiKey,
-        false
-      );
-      if (authRes.ok) {
-        bearer = authRes.token;
-      }
+  let bearer = params.apiKey.trim();
+  if (params.login.trim()) {
+    const authRes = await acquireUtrBearerTokenDetailed(
+      origin,
+      loginUrls,
+      params.login.trim(),
+      params.apiKey.trim(),
+      false
+    );
+    if (authRes.ok) {
+      bearer = authRes.token;
     }
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${bearer}`,
-      Accept: 'application/json',
-    };
-
-    const collected: InventoryRecord[] = [];
-    for (const url of searchUrls) {
-      try {
-        const payload = await fetchJsonWithTimeout(url, headers, 6000);
-        const mapped = collectUtrRows(payload)
-          .map((row, idx) => mapUtrRow(row, idx))
-          .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
-        if (mapped.length > 0) {
-          collected.push(...mapped);
-          break;
-        }
-      } catch {
-        // Try next UTR endpoint fallback
-      }
-    }
-
-    if (collected.length === 0 && params.login) {
-      UTR_TOKEN_CACHE.delete(`${origin}|${params.login}`);
-    }
-    return collected;
   }
 
-  // Generic custom API endpoint support
-  const target = new URL(check.url.toString());
-  target.searchParams.set('q', rawQuery);
-  if (params.login) target.searchParams.set('login', params.login);
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${params.apiKey}`,
-    'X-API-Key': params.apiKey,
-    Accept: 'application/json',
-  };
-  if (params.login) {
-    headers['X-API-Login'] = params.login;
+  const searchRes = await executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, articleToken);
+  if (searchRes.items.length === 0 && params.login.trim()) {
+    UTR_TOKEN_CACHE.delete(`${origin}|${params.login.trim().toLowerCase()}`);
   }
-  const payload = await fetchJsonWithTimeout(target.toString(), headers, 5000);
-  const utrMapped = collectUtrRows(payload)
-    .map((row, idx) => mapUtrRow(row, idx))
-    .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
-  if (utrMapped.length > 0) return utrMapped;
-
-  return normalizeRows(payload)
-    .map((row, idx) => mapExternalRow(row, 'Юнік Трейд', 1, 2, idx))
-    .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
+  return searchRes.items;
 }
 
 function mapAutonovaRow(
@@ -1402,30 +1438,35 @@ export async function queryAutonovaApi(params: {
     headers['X-Client-Id'] = params.clientId;
   }
 
-  // Acquire Bearer token from AUTONOVA_AUTH
+  // Acquire Keycloak Bearer token via application/x-www-form-urlencoded
   const authCheck = validateExternalUrl(authUrl);
   if (authCheck.ok) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6000);
     try {
+      const formBody = new URLSearchParams({
+        grant_type: 'password',
+        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
+        username: params.login.trim(),
+        password: params.password,
+      });
       const authRes = await fetch(authCheck.url.toString(), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          login: params.login,
-          username: params.login,
-          password: params.password,
-          clientId: params.clientId || undefined,
-        }),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: formBody.toString(),
         signal: controller.signal,
       });
       if (authRes.ok) {
         const authJson = (await authRes.json()) as Record<string, unknown>;
         const dataObj = asRecord(authJson.data);
         const token =
-          (typeof authJson.token === 'string' && authJson.token.trim()) ||
           (typeof authJson.access_token === 'string' && authJson.access_token.trim()) ||
+          (typeof authJson.token === 'string' && authJson.token.trim()) ||
           (typeof authJson.accessToken === 'string' && authJson.accessToken.trim()) ||
+          (typeof dataObj?.access_token === 'string' && dataObj.access_token.trim()) ||
           (typeof dataObj?.token === 'string' && dataObj.token.trim()) ||
           '';
         if (token) {
@@ -1433,7 +1474,7 @@ export async function queryAutonovaApi(params: {
         }
       }
     } catch {
-      // Proceed gracefully with Basic auth if token endpoint fails
+      // Proceed gracefully if token endpoint times out
     } finally {
       clearTimeout(timer);
     }

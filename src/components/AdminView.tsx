@@ -83,7 +83,9 @@ export function AdminView({
   const [uniqueTradeLogin, setUniqueTradeLogin] = useState('');
   const [uniqueTradeApiKey, setUniqueTradeApiKey] = useState('');
   const [uniqueTradeMode, setUniqueTradeMode] = useState<UniqueTradeMode>('demo');
-  const [autonovaAuthUrl, setAutonovaAuthUrl] = useState('https://api.autonovad.ua/dev/api/v1/auth/token');
+  const [autonovaAuthUrl, setAutonovaAuthUrl] = useState(
+    'https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token'
+  );
   const [autonovaCatalogUrl, setAutonovaCatalogUrl] = useState('https://api.autonovad.ua/dev/api/v1');
   const [autonovaLogin, setAutonovaLogin] = useState('');
   const [autonovaPassword, setAutonovaPassword] = useState('');
@@ -156,11 +158,14 @@ export function AdminView({
           // Ignore storage quota errors
         }
       }
-      setUniqueTradeApiUrl(s.uniqueTradeApiUrl || 'https://order.utr.ua/api');
+      setUniqueTradeApiUrl(s.uniqueTradeApiUrl || 'https://order24-api.utr.ua');
       setUniqueTradeLogin(s.uniqueTradeLogin || '');
       setUniqueTradeApiKey('');
       setUniqueTradeMode(s.uniqueTradeMode || 'demo');
-      setAutonovaAuthUrl(s.autonovaAuthUrl || 'https://api.autonovad.ua/dev/api/v1/auth/token');
+      setAutonovaAuthUrl(
+        s.autonovaAuthUrl ||
+          'https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token'
+      );
       setAutonovaCatalogUrl(s.autonovaCatalogUrl || 'https://api.autonovad.ua/dev/api/v1');
       setAutonovaLogin(s.autonovaLogin || '');
       setAutonovaPassword('');
@@ -1307,14 +1312,14 @@ export function AdminView({
                     type="url"
                     value={uniqueTradeApiUrl}
                     onChange={(e) => setUniqueTradeApiUrl(e.target.value)}
-                    placeholder="https://order.utr.ua/api"
+                    placeholder="https://order24-api.utr.ua"
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                   <input
                     type="text"
                     value={uniqueTradeLogin}
                     onChange={(e) => setUniqueTradeLogin(e.target.value)}
-                    placeholder="Логін UniqueTrade"
+                    placeholder="Email / Логін UniqueTrade"
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                   <input
@@ -1367,7 +1372,7 @@ export function AdminView({
                       type="url"
                       value={autonovaAuthUrl}
                       onChange={(e) => setAutonovaAuthUrl(e.target.value)}
-                      placeholder="https://api.autonovad.ua/dev/api/v1/auth/token"
+                      placeholder="https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token"
                       aria-label="URL авторизації АвтоНова-Д"
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
