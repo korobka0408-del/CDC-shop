@@ -83,8 +83,8 @@ export function AdminView({
   const [uniqueTradeLogin, setUniqueTradeLogin] = useState('');
   const [uniqueTradeApiKey, setUniqueTradeApiKey] = useState('');
   const [uniqueTradeMode, setUniqueTradeMode] = useState<UniqueTradeMode>('demo');
-  const [autonovaAuthUrl, setAutonovaAuthUrl] = useState('https://autonovad.ua');
-  const [autonovaCatalogUrl, setAutonovaCatalogUrl] = useState('https://autonovad.ua');
+  const [autonovaAuthUrl, setAutonovaAuthUrl] = useState('https://api.autonovad.ua/dev/api/v1/auth/token');
+  const [autonovaCatalogUrl, setAutonovaCatalogUrl] = useState('https://api.autonovad.ua/dev/api/v1');
   const [autonovaLogin, setAutonovaLogin] = useState('');
   const [autonovaPassword, setAutonovaPassword] = useState('');
   const [autonovaClientId, setAutonovaClientId] = useState('');
@@ -105,6 +105,8 @@ export function AdminView({
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [testingSheet, setTestingSheet] = useState(false);
+  const [testingUtr, setTestingUtr] = useState(false);
+  const [utrTestResult, setUtrTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
   const [uploadingCsv, setUploadingCsv] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -154,12 +156,12 @@ export function AdminView({
           // Ignore storage quota errors
         }
       }
-      setUniqueTradeApiUrl(s.uniqueTradeApiUrl || '');
+      setUniqueTradeApiUrl(s.uniqueTradeApiUrl || 'https://order.utr.ua/api');
       setUniqueTradeLogin(s.uniqueTradeLogin || '');
       setUniqueTradeApiKey('');
       setUniqueTradeMode(s.uniqueTradeMode || 'demo');
-      setAutonovaAuthUrl(s.autonovaAuthUrl || 'https://autonovad.ua');
-      setAutonovaCatalogUrl(s.autonovaCatalogUrl || 'https://autonovad.ua');
+      setAutonovaAuthUrl(s.autonovaAuthUrl || 'https://api.autonovad.ua/dev/api/v1/auth/token');
+      setAutonovaCatalogUrl(s.autonovaCatalogUrl || 'https://api.autonovad.ua/dev/api/v1');
       setAutonovaLogin(s.autonovaLogin || '');
       setAutonovaPassword('');
       setAutonovaClientId(s.autonovaClientId || '');
@@ -432,6 +434,54 @@ export function AdminView({
       setFeedback({ type: 'err', text: 'Помилка зʼєднання.' });
     } finally {
       setTestingSheet(false);
+    }
+  };
+
+  const handleTestUniqueTrade = async () => {
+    if (!token) return;
+    setUtrTestResult(null);
+    setTestingUtr(true);
+    try {
+      const res = await fetch('/api/admin/test-unique-trade', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          apiUrl: uniqueTradeApiUrl.trim(),
+          login: uniqueTradeLogin.trim(),
+          apiKey: uniqueTradeApiKey.trim() || undefined,
+          query: 'VKM31271',
+          markupPercent: Number.isFinite(Number(markupPercent)) ? Number(markupPercent) : 0,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setUtrTestResult({
+          ok: false,
+          text: data.error || 'Не вдалося підключитися до Юнік Трейд.',
+        });
+        return;
+      }
+      if (data.inStockCount > 0) {
+        const sample = data.sample
+          ? ` (напр. ${data.sample.brand} ${data.sample.sku} — ${formatPriceUAH(data.sample.retailPrice)} з націнкою, залишок ${data.sample.stock})`
+          : '';
+        setUtrTestResult({
+          ok: true,
+          text: `Успішно! Знайдено позицій із наявністю > 0: ${data.inStockCount}${sample}.`,
+        });
+      } else {
+        setUtrTestResult({
+          ok: true,
+          text: `Авторизація успішна, але за запитом VKM31271 знайдено 0 позицій у наявності (усього рядків: ${data.totalRows ?? 0}).`,
+        });
+      }
+    } catch {
+      setUtrTestResult({ ok: false, text: 'Помилка зʼєднання із сервером під час тесту Юнік Трейд.' });
+    } finally {
+      setTestingUtr(false);
     }
   };
 
@@ -1257,7 +1307,7 @@ export function AdminView({
                     type="url"
                     value={uniqueTradeApiUrl}
                     onChange={(e) => setUniqueTradeApiUrl(e.target.value)}
-                    placeholder="URL API Юнік Трейд"
+                    placeholder="https://order.utr.ua/api"
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                   <input
@@ -1274,10 +1324,29 @@ export function AdminView({
                     placeholder={
                       settings?.uniqueTradeHasKey
                         ? `Збережено: ${settings.uniqueTradeKeyMasked}`
-                        : 'API-ключ / Токен'
+                        : 'API-ключ / Токен або пароль'
                     }
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
+                  <button
+                    type="button"
+                    disabled={testingUtr}
+                    onClick={handleTestUniqueTrade}
+                    className="w-full py-2 px-3 text-xs font-semibold text-[#1E3A8A] bg-white hover:bg-[#EFF6FF] border border-[#93C5FD] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    {testingUtr ? 'Перевіряємо пошук VKM31271...' : 'Перевірити пошук (VKM31271)'}
+                  </button>
+                  {utrTestResult && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs leading-relaxed ${
+                        utrTestResult.ok
+                          ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                          : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                      }`}
+                    >
+                      {utrTestResult.text}
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-4 bg-[#F8FAFC] border border-[#E2E6EC] rounded-lg space-y-3">
@@ -1298,7 +1367,7 @@ export function AdminView({
                       type="url"
                       value={autonovaAuthUrl}
                       onChange={(e) => setAutonovaAuthUrl(e.target.value)}
-                      placeholder="https://autonovad.ua"
+                      placeholder="https://api.autonovad.ua/dev/api/v1/auth/token"
                       aria-label="URL авторизації АвтоНова-Д"
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
@@ -1306,7 +1375,7 @@ export function AdminView({
                       type="url"
                       value={autonovaCatalogUrl}
                       onChange={(e) => setAutonovaCatalogUrl(e.target.value)}
-                      placeholder="https://autonovad.ua"
+                      placeholder="https://api.autonovad.ua/dev/api/v1"
                       aria-label="URL каталогу АвтоНова-Д"
                       className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />

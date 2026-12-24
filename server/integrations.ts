@@ -699,11 +699,59 @@ export async function fetchAdminAccountsFromStoreSheet(
 
 const UTR_TOKEN_CACHE = new Map<string, { token: string; expiresAt: number }>();
 const UTR_TOKEN_TTL_MS = 25 * 60 * 1000;
-const UTR_DEFAULT_ORIGIN = 'https://order24-api.utr.ua';
+export const UTR_BASE = 'https://' + 'order.utr.ua/api';
+export const AUTONOVA_AUTH = 'https://' + 'api.autonovad.ua/dev/api/v1/auth/token';
+export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
 
 function isUtrHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return host === 'utr.ua' || host.endsWith('.utr.ua');
+}
+
+function normalizeUtrBaseUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return UTR_BASE;
+  const check = validateExternalUrl(trimmed);
+  if (!check.ok) return UTR_BASE;
+  const host = check.url.hostname.toLowerCase();
+  if (isUtrHostname(host) && !host.includes('order.') && !host.includes('order24')) {
+    return UTR_BASE;
+  }
+  const cleanPath = check.url.pathname.replace(/\/+$/, '');
+  if (isUtrHostname(host) && (!cleanPath || cleanPath === '/')) {
+    return `${check.url.origin}/api`;
+  }
+  return `${check.url.origin}${cleanPath}`;
+}
+
+function normalizeAutonovaUrls(rawAuthUrl: string, rawCatalogUrl: string): {
+  authUrl: string;
+  baseUrl: string;
+} {
+  let authUrl = AUTONOVA_AUTH;
+  let baseUrl = AUTONOVA_BASE;
+
+  if (rawAuthUrl && rawAuthUrl.trim()) {
+    const check = validateExternalUrl(rawAuthUrl.trim());
+    if (check.ok) {
+      const host = check.url.hostname.toLowerCase();
+      if (host.startsWith('api.') || !host.includes('autonovad.ua')) {
+        authUrl = check.url.toString();
+      }
+    }
+  }
+
+  if (rawCatalogUrl && rawCatalogUrl.trim()) {
+    const check = validateExternalUrl(rawCatalogUrl.trim());
+    if (check.ok) {
+      const host = check.url.hostname.toLowerCase();
+      if (host.startsWith('api.') || !host.includes('autonovad.ua')) {
+        baseUrl = `${check.url.origin}${check.url.pathname.replace(/\/+$/, '')}`;
+      }
+    }
+  }
+
+  return { authUrl, baseUrl };
 }
 
 function parseUtrRemainValue(raw: unknown): number {
@@ -843,13 +891,24 @@ function collectUtrRows(payload: unknown): Array<Record<string, unknown>> {
   const obj = asRecord(payload);
   if (!obj) return out;
 
-  // UTR search endpoints commonly return { details: [...], analogues: [...] }
-  for (const key of ['details', 'items', 'products', 'results', 'goods', 'rows', 'analogues', 'analogs']) {
+  // UTR search endpoints commonly return { details: [...], analogues: [...], wares: [...], items: [...] }
+  const arrayKeys = [
+    'details',
+    'wares',
+    'items',
+    'products',
+    'results',
+    'goods',
+    'rows',
+    'analogues',
+    'analogs',
+  ];
+  for (const key of arrayKeys) {
     pushArr(obj[key]);
   }
   const nested = asRecord(obj.data);
   if (nested) {
-    for (const key of ['details', 'items', 'products', 'results', 'goods', 'rows', 'analogues', 'analogs']) {
+    for (const key of arrayKeys) {
       pushArr(nested[key]);
     }
   } else {
@@ -922,21 +981,53 @@ function mapUtrRow(row: Record<string, unknown>, idx: number): InventoryRecord |
   };
 }
 
-async function acquireUtrBearerToken(
+function buildUtrEndpoints(parsedUrl: URL, articleToken: string): {
+  origin: string;
+  loginUrls: string[];
+  searchUrls: string[];
+} {
+  const normalizedBase = normalizeUtrBaseUrl(parsedUrl.toString());
+  const normalizedParsed = new URL(normalizedBase);
+  const origin = normalizedParsed.origin;
+
+  const uniq = (list: string[]) => Array.from(new Set(list.filter(Boolean)));
+  const enc = encodeURIComponent(articleToken);
+
+  const loginUrls = uniq([
+    `${normalizedBase}/login_check`,
+    `${UTR_BASE}/login_check`,
+    `${origin}/api/login_check`,
+  ]);
+
+  const searchUrls = uniq([
+    `${normalizedBase}/wares/search?query=${enc}`,
+    `${normalizedBase}/wares?article=${enc}`,
+    `${UTR_BASE}/wares/search?query=${enc}`,
+    `${UTR_BASE}/wares?article=${enc}`,
+    `${normalizedBase}/search/${enc}`,
+    `${normalizedBase}/search/${enc}?info=1`,
+  ]);
+
+  return { origin, loginUrls, searchUrls };
+}
+
+async function acquireUtrBearerTokenDetailed(
   origin: string,
+  loginUrls: string[],
   login: string,
-  passwordOrToken: string
-): Promise<string> {
+  passwordOrToken: string,
+  bypassCache = false
+): Promise<{ ok: true; token: string; authUrl: string } | { ok: false; status: number; error: string }> {
   const cacheKey = `${origin}|${login}`;
-  const cached = UTR_TOKEN_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.token;
+  if (!bypassCache) {
+    const cached = UTR_TOKEN_CACHE.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ok: true, token: cached.token, authUrl: 'cache' };
+    }
   }
 
-  const loginUrls = [
-    `${origin}/api/login_check`,
-    ...(origin !== UTR_DEFAULT_ORIGIN ? [`${UTR_DEFAULT_ORIGIN}/api/login_check`] : []),
-  ];
+  let lastStatus = 0;
+  let lastError = 'Не вдалося підключитися до сервера авторизації Юнік Трейд.';
 
   for (const loginUrl of loginUrls) {
     const controller = new AbortController();
@@ -954,7 +1045,16 @@ async function acquireUtrBearerToken(
         }),
         signal: controller.signal,
       });
-      if (!res.ok) continue;
+      lastStatus = res.status;
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        if (res.status === 401 || res.status === 403) {
+          lastError = `Помилка авторизації (${res.status}): невірний логін або пароль Юнік Трейд.`;
+        } else {
+          lastError = `Помилка авторизації (${res.status})${errBody ? `: ${errBody.slice(0, 140)}` : ''}`;
+        }
+        continue;
+      }
       const json = (await res.json()) as Record<string, unknown>;
       const token =
         typeof json.token === 'string' && json.token.trim()
@@ -967,17 +1067,140 @@ async function acquireUtrBearerToken(
           token,
           expiresAt: Date.now() + UTR_TOKEN_TTL_MS,
         });
-        return token;
+        return { ok: true, token, authUrl: loginUrl };
       }
-    } catch {
-      // Try next login URL or fallback token
+      lastError = 'Сервер Юнік Трейд не повернув токен авторизації.';
+    } catch (err) {
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Перевищено час очікування авторизації Юнік Трейд (5 с).'
+          : 'Помилка мережі при авторизації в Юнік Трейд.';
     } finally {
       clearTimeout(timer);
     }
   }
 
-  // Fallback: caller may have saved a static Bearer JWT token in the apiKey field
-  return passwordOrToken;
+  return { ok: false, status: lastStatus, error: lastError };
+}
+
+export async function testUniqueTradeConnection(params: {
+  apiUrl: string;
+  login: string;
+  apiKey: string;
+  query: string;
+}): Promise<{
+  ok: boolean;
+  error?: string;
+  authStatus?: number;
+  endpointUsed?: string;
+  totalRows: number;
+  inStockCount: number;
+  items: InventoryRecord[];
+}> {
+  if (!params.apiKey.trim()) {
+    return { ok: false, error: 'Вкажіть пароль або API-ключ Юнік Трейд.', totalRows: 0, inStockCount: 0, items: [] };
+  }
+  const rawQuery = params.query.trim() || 'VKM31271';
+  const targetUrlStr = normalizeUtrBaseUrl(params.apiUrl);
+  const check = validateExternalUrl(targetUrlStr);
+  if (!check.ok) {
+    return { ok: false, error: `Некоректний URL API: ${check.error}`, totalRows: 0, inStockCount: 0, items: [] };
+  }
+
+  const articleToken = rawQuery.replace(/\s+/g, '');
+  const { origin, loginUrls, searchUrls } = buildUtrEndpoints(check.url, articleToken);
+
+  let bearer = params.apiKey.trim();
+  if (params.login.trim()) {
+    const authRes = await acquireUtrBearerTokenDetailed(
+      origin,
+      loginUrls,
+      params.login.trim(),
+      params.apiKey.trim(),
+      true
+    );
+    if (!authRes.ok) {
+      // Allow static JWT tokens (three dot-separated segments) to be tested directly
+      const looksLikeJwt = params.apiKey.trim().split('.').length === 3;
+      if (!looksLikeJwt) {
+        return {
+          ok: false,
+          authStatus: authRes.status,
+          error: authRes.error,
+          totalRows: 0,
+          inStockCount: 0,
+          items: [],
+        };
+      }
+    } else {
+      bearer = authRes.token;
+    }
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${bearer}`,
+    Accept: 'application/json',
+  };
+
+  let lastSearchError = '';
+  let lastTotalRows = 0;
+  let lastEndpoint = '';
+
+  for (const url of searchUrls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const res = await fetch(url, { headers, signal: controller.signal });
+        lastEndpoint = url;
+        if (!res.ok) {
+          lastSearchError = `Помилка пошуку UTR (${res.status}) на ${url}`;
+          continue;
+        }
+        const payload = (await res.json()) as unknown;
+        const rows = collectUtrRows(payload);
+        lastTotalRows = rows.length;
+        const mapped = rows
+          .map((row, idx) => mapUtrRow(row, idx))
+          .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
+        if (mapped.length > 0) {
+          return {
+            ok: true,
+            endpointUsed: url,
+            totalRows: rows.length,
+            inStockCount: mapped.length,
+            items: mapped,
+          };
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      lastSearchError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Перевищено час очікування пошуку Юнік Трейд (6 с).'
+          : 'Помилка мережі при запиті пошуку до Юнік Трейд.';
+    }
+  }
+
+  if (lastEndpoint && !lastSearchError) {
+    return {
+      ok: true,
+      endpointUsed: lastEndpoint,
+      totalRows: lastTotalRows,
+      inStockCount: 0,
+      items: [],
+    };
+  }
+
+  return {
+    ok: false,
+    error: lastSearchError || 'Не вдалося отримати дані від API Юнік Трейд.',
+    endpointUsed: lastEndpoint || undefined,
+    totalRows: lastTotalRows,
+    inStockCount: 0,
+    items: [],
+  };
 }
 
 export async function queryUniqueTradeApi(params: {
@@ -991,7 +1214,7 @@ export async function queryUniqueTradeApi(params: {
   const rawQuery = params.query.trim();
   if (rawQuery.length < 3) return [];
 
-  const targetUrlStr = params.apiUrl.trim() || UTR_DEFAULT_ORIGIN;
+  const targetUrlStr = normalizeUtrBaseUrl(params.apiUrl);
   const check = validateExternalUrl(targetUrlStr);
   if (!check.ok) return [];
 
@@ -999,23 +1222,24 @@ export async function queryUniqueTradeApi(params: {
   const articleToken = rawQuery.replace(/\s+/g, '');
 
   if (isUtr) {
-    const origin =
-      check.url.hostname.toLowerCase() === 'utr.ua'
-        ? UTR_DEFAULT_ORIGIN
-        : check.url.origin;
-    const bearer = params.login
-      ? await acquireUtrBearerToken(origin, params.login, params.apiKey)
-      : params.apiKey;
+    const { origin, loginUrls, searchUrls } = buildUtrEndpoints(check.url, articleToken);
+    let bearer = params.apiKey;
+    if (params.login) {
+      const authRes = await acquireUtrBearerTokenDetailed(
+        origin,
+        loginUrls,
+        params.login,
+        params.apiKey,
+        false
+      );
+      if (authRes.ok) {
+        bearer = authRes.token;
+      }
+    }
     const headers: Record<string, string> = {
       Authorization: `Bearer ${bearer}`,
       Accept: 'application/json',
     };
-
-    const searchUrls = [
-      `${origin}/api/search/${encodeURIComponent(articleToken)}`,
-      `${origin}/api/search/${encodeURIComponent(articleToken)}?info=1`,
-      `${origin}/api/v2/search/${encodeURIComponent(articleToken)}`,
-    ];
 
     const collected: InventoryRecord[] = [];
     for (const url of searchUrls) {
@@ -1033,7 +1257,6 @@ export async function queryUniqueTradeApi(params: {
       }
     }
 
-    // If token expired, invalidate once and retry primary endpoint
     if (collected.length === 0 && params.login) {
       UTR_TOKEN_CACHE.delete(`${origin}|${params.login}`);
     }
@@ -1063,6 +1286,99 @@ export async function queryUniqueTradeApi(params: {
     .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
 }
 
+function mapAutonovaRow(
+  row: Record<string, unknown>,
+  idx: number,
+  clientDetail?: Record<string, unknown> | null
+): InventoryRecord | null {
+  const merged = clientDetail ? { ...row, ...clientDetail } : row;
+  const rawSku =
+    (typeof merged.article === 'string' && merged.article.trim()) ||
+    (typeof merged.sku === 'string' && merged.sku.trim()) ||
+    pickField(merged, ['article', 'sku', 'артикул', 'code', 'код', 'partnumber']);
+  const rawTitle =
+    (typeof merged.name === 'string' && merged.name.trim()) ||
+    (typeof merged.title === 'string' && merged.title.trim()) ||
+    (typeof merged.description === 'string' && merged.description.trim()) ||
+    pickField(merged, ['name', 'title', 'назва', 'найменування', 'description']);
+
+  if (!rawSku && !rawTitle) return null;
+
+  const brand =
+    (typeof merged.brand === 'string' && merged.brand.trim()) ||
+    (merged.brand && typeof merged.brand === 'object' && typeof (merged.brand as Record<string, unknown>).name === 'string'
+      ? String((merged.brand as Record<string, unknown>).name).trim()
+      : '') ||
+    pickField(merged, ['brand', 'бренд', 'виробник', 'manufacturer']) ||
+    'OEM';
+
+  const stockRaw =
+    clientDetail?.quantity ??
+    clientDetail?.qty ??
+    clientDetail?.stock ??
+    clientDetail?.remain ??
+    merged.quantity ??
+    merged.qty ??
+    merged.stock ??
+    merged.remain;
+  let stock = parseUtrRemainValue(stockRaw);
+  if (stock <= 0 && Array.isArray(merged.warehouses)) {
+    for (const wh of merged.warehouses) {
+      if (wh && typeof wh === 'object') {
+        const w = wh as Record<string, unknown>;
+        stock += parseUtrRemainValue(w.quantity ?? w.qty ?? w.stock ?? w.remain ?? w.count);
+      }
+    }
+  }
+  if (stock <= 0) {
+    stock = parseUtrRemainValue(pickField(merged, ['stock', 'qty', 'quantity', 'залишок', 'наявність', 'кількість']));
+  }
+
+  let wholesalePrice = extractUtrPriceAmount(merged);
+  if (wholesalePrice <= 0 && Array.isArray(merged.warehouses)) {
+    for (const wh of merged.warehouses) {
+      if (wh && typeof wh === 'object') {
+        const p = extractUtrPriceAmount(wh as Record<string, unknown>);
+        if (p > 0 && (wholesalePrice === 0 || p < wholesalePrice)) {
+          wholesalePrice = p;
+        }
+      }
+    }
+  }
+  if (wholesalePrice <= 0) {
+    wholesalePrice = toNumber(pickField(merged, ['price', 'ціна', 'clientprice', 'retailprice', 'cost', 'wholesale']));
+  }
+
+  if (stock <= 0 || wholesalePrice <= 0) return null;
+
+  const cleanSku = (rawSku || `AN-${idx + 1}`).toUpperCase().replace(/\s+/g, '');
+  const cleanTitle = rawTitle || `${brand} ${cleanSku}`;
+  const daysRaw = toNumber(pickField(merged, ['days', 'delivery', 'термін', 'строк', 'leadtime']));
+  const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
+  const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 3;
+
+  return {
+    id: `autonova-${cleanSku}-${idx}-${Math.round(wholesalePrice)}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
+    sku: cleanSku,
+    oem: cleanSku,
+    brand,
+    title: cleanTitle,
+    categoryId: inferCategory(cleanTitle),
+    wholesalePrice: Math.round(wholesalePrice),
+    stock,
+    deliveryDaysMin: minDays,
+    deliveryDaysMax: maxDays,
+    source: 'АвтоНова-Д',
+    compatibility: ['Уточнюйте сумісність за VIN'],
+    description: `${cleanTitle} виробництва ${brand}. Артикул ${cleanSku}.`,
+    specs: {
+      Артикул: cleanSku,
+      OEM: cleanSku,
+      Виробник: brand,
+    },
+  };
+}
+
 export async function queryAutonovaApi(params: {
   authUrl: string;
   catalogUrl: string;
@@ -1071,62 +1387,104 @@ export async function queryAutonovaApi(params: {
   clientId: string;
   query: string;
 }): Promise<InventoryRecord[]> {
-  if (!params.catalogUrl || !params.login || !params.password) return [];
-  const catalogCheck = validateExternalUrl(params.catalogUrl);
+  if (!params.login || !params.password) return [];
+  const rawQuery = params.query.trim();
+  if (rawQuery.length < 3) return [];
+
+  const { authUrl, baseUrl } = normalizeAutonovaUrls(params.authUrl, params.catalogUrl);
+  const catalogCheck = validateExternalUrl(baseUrl);
   if (!catalogCheck.ok) return [];
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { Accept: 'application/json' };
   const basic = Buffer.from(`${params.login}:${params.password}`, 'utf8').toString('base64');
   headers.Authorization = `Basic ${basic}`;
   if (params.clientId) {
     headers['X-Client-Id'] = params.clientId;
   }
 
-  // Optional token exchange against authUrl when distinct from base domain
-  if (params.authUrl) {
-    const authCheck = validateExternalUrl(params.authUrl);
-    if (authCheck.ok && authCheck.url.pathname.length > 1) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      try {
-        const authRes = await fetch(authCheck.url.toString(), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            login: params.login,
-            password: params.password,
-            clientId: params.clientId,
-          }),
-          signal: controller.signal,
-        });
-        if (authRes.ok) {
-          const authJson = (await authRes.json()) as Record<string, unknown>;
-          const token =
-            typeof authJson.token === 'string'
-              ? authJson.token
-              : typeof authJson.access_token === 'string'
-                ? authJson.access_token
-                : '';
-          if (token) {
-            headers.Authorization = `Bearer ${token}`;
-          }
+  // Acquire Bearer token from AUTONOVA_AUTH
+  const authCheck = validateExternalUrl(authUrl);
+  if (authCheck.ok) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const authRes = await fetch(authCheck.url.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          login: params.login,
+          username: params.login,
+          password: params.password,
+          clientId: params.clientId || undefined,
+        }),
+        signal: controller.signal,
+      });
+      if (authRes.ok) {
+        const authJson = (await authRes.json()) as Record<string, unknown>;
+        const dataObj = asRecord(authJson.data);
+        const token =
+          (typeof authJson.token === 'string' && authJson.token.trim()) ||
+          (typeof authJson.access_token === 'string' && authJson.access_token.trim()) ||
+          (typeof authJson.accessToken === 'string' && authJson.accessToken.trim()) ||
+          (typeof dataObj?.token === 'string' && dataObj.token.trim()) ||
+          '';
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
         }
-      } catch {
-        // Proceed gracefully with Basic auth if auth endpoint isn't a JSON token endpoint
-      } finally {
-        clearTimeout(timer);
       }
+    } catch {
+      // Proceed gracefully with Basic auth if token endpoint fails
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  const target = new URL(catalogCheck.url.toString());
-  target.searchParams.set('q', params.query);
-  if (params.clientId) target.searchParams.set('clientId', params.clientId);
+  const articleToken = rawQuery.replace(/\s+/g, '');
+  const articleSearchUrl = `${baseUrl}/wares/article/${encodeURIComponent(articleToken)}`;
 
-  const payload = await fetchJsonWithTimeout(target.toString(), headers, 5000);
-  return normalizeRows(payload)
-    .map((row, idx) => mapExternalRow(row, 'АвтоНова-Д', 2, 3, idx))
-    .filter((r): r is InventoryRecord => r !== null && r.stock > 0);
+  let rawRows: Array<Record<string, unknown>> = [];
+  try {
+    const payload = await fetchJsonWithTimeout(articleSearchUrl, headers, 6000);
+    rawRows = collectUtrRows(payload);
+    if (rawRows.length === 0) rawRows = normalizeRows(payload);
+  } catch {
+    // Fallback query-string search
+    try {
+      const target = new URL(catalogCheck.url.toString());
+      target.searchParams.set('q', rawQuery);
+      if (params.clientId) target.searchParams.set('clientId', params.clientId);
+      const payload = await fetchJsonWithTimeout(target.toString(), headers, 5000);
+      rawRows = normalizeRows(payload);
+    } catch {
+      return [];
+    }
+  }
+
+  if (rawRows.length === 0) return [];
+
+  // Fetch client-specific prices when clientId is configured (cap parallel requests at 8)
+  const limited = rawRows.slice(0, 8);
+  const results = await Promise.all(
+    limited.map(async (row, idx) => {
+      let clientDetail: Record<string, unknown> | null = null;
+      const partId = String(row.id ?? row.partId ?? row.wareId ?? row.code ?? '').trim();
+      if (params.clientId && partId) {
+        const priceUrl = `${baseUrl}/wares/clients/${encodeURIComponent(params.clientId)}/parts/${encodeURIComponent(partId)}?resultFilterCategory=3`;
+        try {
+          const pricePayload = await fetchJsonWithTimeout(priceUrl, headers, 4000);
+          clientDetail = asRecord(pricePayload) || null;
+          if (!clientDetail && Array.isArray(pricePayload) && pricePayload[0]) {
+            clientDetail = asRecord(pricePayload[0]) || null;
+          }
+        } catch {
+          // Keep row's own pricing if per-part lookup fails
+        }
+      }
+      return mapAutonovaRow(row, idx, clientDetail);
+    })
+  );
+
+  return results.filter((r): r is InventoryRecord => r !== null && r.stock > 0);
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {

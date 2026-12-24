@@ -6,10 +6,12 @@ import {
 } from '../../src/types';
 import { WAREHOUSE_GROUP_ORDER, type WarehouseGroupId } from '../../src/utils/dynamicCatalog';
 import {
+  UTR_BASE,
   parseAutotechnicsCsv,
   pushToStoreSheet,
   saveSettingsToStoreSheet,
   syncWarehouseFromAppsScript,
+  testUniqueTradeConnection,
   validateExternalUrl,
 } from '../integrations';
 import {
@@ -606,6 +608,64 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           }
         }
         sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id), sheetSynced });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/test-unique-trade') {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { ok: false, error: bodyResult.error });
+          return;
+        }
+        const db = getDb();
+        const b = bodyResult.data;
+        const apiUrl =
+          typeof b.apiUrl === 'string' && b.apiUrl.trim()
+            ? b.apiUrl.trim()
+            : db.uniqueTradeApiUrl || UTR_BASE;
+        const login =
+          typeof b.login === 'string' && b.login.trim() ? b.login.trim() : db.uniqueTradeLogin;
+        const apiKey =
+          typeof b.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : db.uniqueTradeApiKey;
+        const query =
+          typeof b.query === 'string' && b.query.trim() ? b.query.trim().slice(0, 60) : 'VKM31271';
+        const markup =
+          typeof b.markupPercent === 'number' && Number.isFinite(b.markupPercent) && b.markupPercent >= 0
+            ? b.markupPercent
+            : db.markupPercent;
+
+        const diag = await testUniqueTradeConnection({ apiUrl, login, apiKey, query });
+        if (!diag.ok) {
+          sendJson(res, 502, {
+            ok: false,
+            error: diag.error || 'Помилка перевірки зʼєднання з Юнік Трейд.',
+            authStatus: diag.authStatus,
+            endpointUsed: diag.endpointUsed,
+            totalRows: diag.totalRows,
+            inStockCount: 0,
+          });
+          return;
+        }
+
+        const sample = diag.items[0];
+        const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
+        sendJson(res, 200, {
+          ok: true,
+          query,
+          totalRows: diag.totalRows,
+          inStockCount: diag.inStockCount,
+          endpointUsed: diag.endpointUsed,
+          sample: sample
+            ? {
+                brand: sample.brand,
+                sku: sample.sku,
+                title: sample.title,
+                wholesalePrice: sample.wholesalePrice,
+                retailPrice: samplePrice,
+                stock: sample.stock,
+              }
+            : null,
+        });
         return;
       }
 

@@ -7,10 +7,12 @@ import {
   type OrderStatus,
 } from '../src/types';
 import {
+  UTR_BASE,
   parseAutotechnicsCsv,
   pushToStoreSheet,
   saveSettingsToStoreSheet,
   syncWarehouseFromAppsScript,
+  testUniqueTradeConnection,
   validateExternalUrl,
 } from './integrations';
 import {
@@ -620,6 +622,59 @@ export function createApiRouter() {
     }
 
     res.json({ settings: getAdminSettingsResponse(req.admin!.id), sheetSynced });
+  });
+
+  // Admin diagnostic test for UniqueTrade (UTR) search using VKM31271
+  router.post('/api/admin/test-unique-trade', requireAdmin, async (req, res) => {
+    const db = getDb();
+    const b = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const apiUrl =
+      typeof b.apiUrl === 'string' && b.apiUrl.trim()
+        ? b.apiUrl.trim()
+        : db.uniqueTradeApiUrl || UTR_BASE;
+    const login =
+      typeof b.login === 'string' && b.login.trim() ? b.login.trim() : db.uniqueTradeLogin;
+    const apiKey =
+      typeof b.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : db.uniqueTradeApiKey;
+    const query =
+      typeof b.query === 'string' && b.query.trim() ? b.query.trim().slice(0, 60) : 'VKM31271';
+    const markup =
+      typeof b.markupPercent === 'number' && Number.isFinite(b.markupPercent) && b.markupPercent >= 0
+        ? b.markupPercent
+        : db.markupPercent;
+
+    const diag = await testUniqueTradeConnection({ apiUrl, login, apiKey, query });
+    if (!diag.ok) {
+      res.status(502).json({
+        ok: false,
+        error: diag.error || 'Помилка перевірки зʼєднання з Юнік Трейд.',
+        authStatus: diag.authStatus,
+        endpointUsed: diag.endpointUsed,
+        totalRows: diag.totalRows,
+        inStockCount: 0,
+      });
+      return;
+    }
+
+    const sample = diag.items[0];
+    const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
+    res.json({
+      ok: true,
+      query,
+      totalRows: diag.totalRows,
+      inStockCount: diag.inStockCount,
+      endpointUsed: diag.endpointUsed,
+      sample: sample
+        ? {
+            brand: sample.brand,
+            sku: sample.sku,
+            title: sample.title,
+            wholesalePrice: sample.wholesalePrice,
+            retailPrice: samplePrice,
+            stock: sample.stock,
+          }
+        : null,
+    });
   });
 
   // Test ping to the store's Google Apps Script Sheet

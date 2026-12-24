@@ -26,6 +26,9 @@ import {
   type UniqueTradeMode,
 } from '../src/types';
 import {
+  AUTONOVA_AUTH,
+  AUTONOVA_BASE,
+  UTR_BASE,
   fetchAdminAccountsFromStoreSheet,
   fetchStoreSheetData,
   formatDeliveryLabel,
@@ -1404,7 +1407,7 @@ async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
   if (query.trim().length >= 3 && db.uniqueTradeMode === 'live' && db.uniqueTradeApiKey) {
     liveRequests.push(
       queryUniqueTradeApi({
-        apiUrl: db.uniqueTradeApiUrl || 'https://order24-api.utr.ua',
+        apiUrl: db.uniqueTradeApiUrl || UTR_BASE,
         login: db.uniqueTradeLogin,
         apiKey: db.uniqueTradeApiKey,
         mode: db.uniqueTradeMode,
@@ -1412,11 +1415,11 @@ async function getSupplierPool(query: string): Promise<InventoryRecord[]> {
       }).catch(() => [])
     );
   }
-  if (query.trim().length >= 3 && db.autonovaCatalogUrl && db.autonovaLogin && db.autonovaPassword) {
+  if (query.trim().length >= 3 && db.autonovaLogin && db.autonovaPassword) {
     liveRequests.push(
       queryAutonovaApi({
-        authUrl: db.autonovaAuthUrl,
-        catalogUrl: db.autonovaCatalogUrl,
+        authUrl: db.autonovaAuthUrl || AUTONOVA_AUTH,
+        catalogUrl: db.autonovaCatalogUrl || AUTONOVA_BASE,
         login: db.autonovaLogin,
         password: db.autonovaPassword,
         clientId: db.autonovaClientId,
