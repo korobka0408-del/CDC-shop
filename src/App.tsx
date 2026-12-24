@@ -6,6 +6,7 @@ import { CustomerCabinetModal } from './components/CustomerCabinetModal';
 import { Header } from './components/Header';
 import { ProductModal } from './components/ProductModal';
 import { SeoHead } from './components/SeoHead';
+import type { StickySearchMode } from './components/StickySearchDock';
 import { StorefrontView } from './components/StorefrontView';
 import {
   CATEGORIES,
@@ -18,6 +19,7 @@ import {
   type StorefrontConfig,
   type VinDecodeResult,
 } from './types';
+import { formatSelectedCarLabel, type SelectedCar } from './utils/carCatalog';
 import { getShippingCutoffStatus } from './utils/shippingCutoff';
 import type { DynamicCatalogGroup, WarehouseGroupId } from './utils/dynamicCatalog';
 import {
@@ -25,6 +27,12 @@ import {
   mergeProductPhotos,
   saveCachedProductPhotos,
 } from './utils/productPhotos';
+import {
+  MAX_SEARCH_HISTORY,
+  SEARCH_HISTORY_KEY,
+  loadSearchHistory,
+  saveSearchHistory,
+} from './utils/searchHistory';
 import {
   hasForbiddenVinLetters,
   isValidVinInput,
@@ -53,6 +61,7 @@ const DEFAULT_CONFIG: StorefrontConfig = {
 
 const CART_STORAGE_KEY = 'cdc_cart_v1';
 const ACTIVE_VIN_STORAGE_KEY = 'cdc_active_vin_v1';
+const SELECTED_CAR_STORAGE_KEY = 'cdc_selected_car_v1';
 const STOREFRONT_STORAGE_KEY = 'cdc_shop_settings';
 const LEGACY_STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
 const GOOGLE_CLIENT_ID_STORAGE_KEY = 'cdc_google_oauth_client_id';
@@ -165,6 +174,20 @@ function loadInitialActiveVin(): ActiveVinVehicle | null {
   }
 }
 
+function loadInitialSelectedCar(): SelectedCar | null {
+  try {
+    const raw = localStorage.getItem(SELECTED_CAR_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SelectedCar;
+    if (!parsed || typeof parsed.make !== 'string' || typeof parsed.model !== 'string' || !parsed.year) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
   const [storefront, setStorefront] = useState<StorefrontConfig>(loadInitialStorefront);
@@ -186,6 +209,9 @@ export default function App() {
   const [vinDecoding, setVinDecoding] = useState(false);
   const [vinError, setVinError] = useState<string | null>(null);
   const [vinPanelOpen, setVinPanelOpen] = useState(false);
+  const [activeSearchMode, setActiveSearchMode] = useState<StickySearchMode>(null);
+  const [selectedCar, setSelectedCar] = useState<SelectedCar | null>(loadInitialSelectedCar);
+  const [searchHistory, setSearchHistory] = useState<string[]>(loadSearchHistory);
   const [loading, setLoading] = useState(true);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [activeProduct, setActiveProduct] = useState<PublicProduct | null>(null);
@@ -203,6 +229,7 @@ export default function App() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const vinInputRef = useRef<HTMLInputElement>(null);
+  const stickyVinInputRef = useRef<HTMLInputElement>(null);
   const lastDecodedVinRef = useRef<string>('');
   const toastTimerRef = useRef<number | null>(null);
 
@@ -239,6 +266,49 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [activeVin]);
+
+  useEffect(() => {
+    try {
+      if (selectedCar) {
+        localStorage.setItem(SELECTED_CAR_STORAGE_KEY, JSON.stringify(selectedCar));
+      } else {
+        localStorage.removeItem(SELECTED_CAR_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [selectedCar]);
+
+  const recordSearchHistory = useCallback((raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    setSearchHistory((prev) => {
+      const lower = trimmed.toLowerCase();
+      const next = [trimmed, ...prev.filter((item) => item.toLowerCase() !== lower)].slice(
+        0,
+        MAX_SEARCH_HISTORY
+      );
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleRemoveHistoryItem = useCallback((target: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((item) => item !== target);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearHistory = useCallback(() => {
+    setSearchHistory([]);
+    try {
+      localStorage.removeItem(SEARCH_HISTORY_KEY);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -478,15 +548,79 @@ export default function App() {
     setCart((prev) => prev.filter((it) => it.product.id !== productId));
   }, []);
 
+  const scrollToCatalogResults = useCallback(() => {
+    setTimeout(() => {
+      const el = document.getElementById('catalog');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 90);
+  }, []);
+
+  const handleRunStickyArticleSearch = useCallback(
+    (raw: string) => {
+      const trimmed = raw.trim();
+      if (trimmed) recordSearchHistory(trimmed);
+      if (isAdminRoute) {
+        navigate('/');
+      }
+      setActiveHeading(null);
+      setActiveQuickChips(null);
+      setSelectedCategory('all');
+      setSelectedGroup('all');
+      setSearchQuery(trimmed);
+      fetchSearch(trimmed, 'all', 'all');
+      scrollToCatalogResults();
+    },
+    [recordSearchHistory, isAdminRoute, navigate, fetchSearch, scrollToCatalogResults]
+  );
+
+  const handleDecodeVinFromSticky = useCallback(
+    (rawVin: string) => {
+      const clean = normalizeVinInput(rawVin);
+      if (clean) recordSearchHistory(clean);
+      if (isAdminRoute) {
+        navigate('/');
+      }
+      handleDecodeVin(clean);
+      scrollToCatalogResults();
+    },
+    [recordSearchHistory, isAdminRoute, navigate, handleDecodeVin, scrollToCatalogResults]
+  );
+
+  const handleSelectCar = useCallback(
+    (car: SelectedCar, partQuery: string) => {
+      setSelectedCar(car);
+      const trimmedPart = partQuery.trim();
+      if (trimmedPart) recordSearchHistory(trimmedPart);
+      if (isAdminRoute) {
+        navigate('/');
+      }
+      setActiveHeading(
+        trimmedPart
+          ? `«${trimmedPart}» для ${formatSelectedCarLabel(car)}`
+          : `Підбір для ${formatSelectedCarLabel(car)}`
+      );
+      setActiveQuickChips(null);
+      setSelectedCategory('all');
+      setSelectedGroup('all');
+      setSearchQuery(trimmedPart);
+      fetchSearch(trimmedPart, 'all', 'all', { preserveVin: false });
+      showToast(`Обрано авто: ${formatSelectedCarLabel(car)}`);
+      scrollToCatalogResults();
+    },
+    [recordSearchHistory, isAdminRoute, navigate, fetchSearch, showToast, scrollToCatalogResults]
+  );
+
+  const handleClearCar = useCallback(() => {
+    setSelectedCar(null);
+    setActiveHeading(null);
+  }, []);
+
   const handleFocusVin = useCallback(() => {
-    setVinPanelOpen(true);
     if (isAdminRoute) {
       navigate('/');
-      setTimeout(() => vinInputRef.current?.focus(), 160);
-      return;
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    setTimeout(() => vinInputRef.current?.focus(), 160);
+    setActiveSearchMode('vin');
+    setTimeout(() => stickyVinInputRef.current?.focus(), 140);
   }, [isAdminRoute, navigate]);
 
   const handleSelectCatalogItem = useCallback(
@@ -511,6 +645,7 @@ export default function App() {
 
   const handleNavigateHomeReset = useCallback(() => {
     dismissActiveVin();
+    setActiveSearchMode(null);
     setSearchQuery('');
     setSelectedCategory('all');
     setSelectedGroup('all');
@@ -576,6 +711,19 @@ export default function App() {
         onNavigateHome={handleNavigateHomeReset}
         onFocusVin={handleFocusVin}
         isAdminRoute={isAdminRoute}
+        activeSearchMode={activeSearchMode}
+        onChangeSearchMode={setActiveSearchMode}
+        searchHistory={searchHistory}
+        onRunArticleSearch={handleRunStickyArticleSearch}
+        onRemoveHistoryItem={handleRemoveHistoryItem}
+        onClearHistory={handleClearHistory}
+        onDecodeVin={handleDecodeVinFromSticky}
+        vinDecoding={vinDecoding}
+        vinError={vinError}
+        selectedCar={selectedCar}
+        onSelectCar={handleSelectCar}
+        onClearCar={handleClearCar}
+        stickyVinInputRef={stickyVinInputRef}
       />
 
       <CatalogDrawer
@@ -630,6 +778,10 @@ export default function App() {
           onNavigateAdmin={() => navigate('/admin')}
           searchInputRef={searchInputRef}
           vinInputRef={vinInputRef}
+          searchHistory={searchHistory}
+          onRecordSearchHistory={recordSearchHistory}
+          onRemoveHistoryItem={handleRemoveHistoryItem}
+          onClearHistory={handleClearHistory}
         />
       )}
 

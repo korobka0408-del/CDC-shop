@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Clock, Menu, ShoppingCart, User } from 'lucide-react';
 import type { CustomerProfile, StorefrontConfig } from '../types';
+import type { SelectedCar } from '../utils/carCatalog';
 import type { ShippingCutoffInfo } from '../utils/shippingCutoff';
 import { CdcMark } from './CdcMark';
+import { StickySearchDock, type StickySearchMode } from './StickySearchDock';
 
 interface HeaderProps {
   storefront: StorefrontConfig;
@@ -16,6 +18,19 @@ interface HeaderProps {
   onNavigateHome: () => void;
   onFocusVin: () => void;
   isAdminRoute: boolean;
+  activeSearchMode: StickySearchMode;
+  onChangeSearchMode: (mode: StickySearchMode) => void;
+  searchHistory: string[];
+  onRunArticleSearch: (query: string) => void;
+  onRemoveHistoryItem: (query: string) => void;
+  onClearHistory: () => void;
+  onDecodeVin: (rawVin: string) => void;
+  vinDecoding: boolean;
+  vinError: string | null;
+  selectedCar: SelectedCar | null;
+  onSelectCar: (car: SelectedCar, partQuery: string) => void;
+  onClearCar: () => void;
+  stickyVinInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
 export function Header({
@@ -30,6 +45,19 @@ export function Header({
   onNavigateHome,
   onFocusVin,
   isAdminRoute,
+  activeSearchMode,
+  onChangeSearchMode,
+  searchHistory,
+  onRunArticleSearch,
+  onRemoveHistoryItem,
+  onClearHistory,
+  onDecodeVin,
+  vinDecoding,
+  vinError,
+  selectedCar,
+  onSelectCar,
+  onClearCar,
+  stickyVinInputRef,
 }: HeaderProps) {
   const [logoFailed, setLogoFailed] = useState(false);
 
@@ -38,17 +66,17 @@ export function Header({
   }, [storefront.logoUrl]);
 
   return (
-    <div className="sticky top-0 z-40">
+    <div className="sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-[#E2E6EC] shadow-sm">
       {/* Live 16:00 shipping cutoff strip */}
       {!isAdminRoute && (
-        <div className="min-h-8 py-1 px-4 flex items-center justify-center gap-2 text-xs font-medium bg-[#12161C] text-[#E2E8F0] text-center">
+        <div className="min-h-7 py-1 px-4 flex items-center justify-center gap-2 text-[11px] sm:text-xs font-medium bg-[#12161C] text-[#E2E8F0] text-center">
           <Clock className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" />
           <span>{cutoff.headerLabel}</span>
         </div>
       )}
 
-      <header className="bg-white/95 backdrop-blur-sm border-b border-[#E2E6EC]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
+      <header>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Minimalist ☰ menu trigger + Brand mark / custom emblem + single-line wordmark */}
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
             <div className="relative group shrink-0">
@@ -180,6 +208,24 @@ export function Header({
           </div>
         </div>
       </header>
+
+      {!isAdminRoute && (
+        <StickySearchDock
+          activeMode={activeSearchMode}
+          onChangeMode={onChangeSearchMode}
+          searchHistory={searchHistory}
+          onRunArticleSearch={onRunArticleSearch}
+          onRemoveHistoryItem={onRemoveHistoryItem}
+          onClearHistory={onClearHistory}
+          onDecodeVin={onDecodeVin}
+          vinDecoding={vinDecoding}
+          vinError={vinError}
+          selectedCar={selectedCar}
+          onSelectCar={onSelectCar}
+          onClearCar={onClearCar}
+          stickyVinInputRef={stickyVinInputRef}
+        />
+      )}
     </div>
   );
 }

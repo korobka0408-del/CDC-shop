@@ -70,34 +70,14 @@ interface StorefrontViewProps {
   onNavigateAdmin: () => void;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   vinInputRef: React.RefObject<HTMLInputElement | null>;
+  searchHistory: string[];
+  onRecordSearchHistory: (query: string) => void;
+  onRemoveHistoryItem: (query: string) => void;
+  onClearHistory: () => void;
 }
 
 const HERO_IMAGE = '/src/assets/images/hero_auto_parts_1798017961373.jpg';
 const QUICK_EXAMPLES = ['GS7Z19E616C', 'OSR2825-2BL', 'LED-лампи', 'Гальмівні колодки'];
-const SEARCH_HISTORY_KEY = 'cdc_search_history';
-const MAX_SEARCH_HISTORY = 15;
-
-function loadSearchHistory(): string[] {
-  try {
-    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      .slice(0, MAX_SEARCH_HISTORY);
-  } catch {
-    return [];
-  }
-}
-
-function saveSearchHistory(items: string[]) {
-  try {
-    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(items.slice(0, MAX_SEARCH_HISTORY)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 export function StorefrontView({
   storefront,
@@ -132,11 +112,14 @@ export function StorefrontView({
   onNavigateAdmin,
   searchInputRef,
   vinInputRef,
+  searchHistory,
+  onRecordSearchHistory,
+  onRemoveHistoryItem,
+  onClearHistory,
 }: StorefrontViewProps) {
   const [heroImgError, setHeroImgError] = useState(false);
   const [footerLogoFailed, setFooterLogoFailed] = useState(false);
   const [searchInput, setSearchInput] = useState('');
-  const [searchHistory, setSearchHistory] = useState<string[]>(loadSearchHistory);
   const [openHistorySlot, setOpenHistorySlot] = useState<'hero' | 'catalog' | null>(null);
   const [vinDraft, setVinDraft] = useState('');
   const resultsRef = useRef<HTMLElement>(null);
@@ -193,34 +176,15 @@ export function StorefrontView({
   }, [searchInput, onDecodeVin]);
 
   const recordSearchHistory = (raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-    setSearchHistory((prev) => {
-      const lower = trimmed.toLowerCase();
-      const next = [trimmed, ...prev.filter((item) => item.toLowerCase() !== lower)].slice(
-        0,
-        MAX_SEARCH_HISTORY
-      );
-      saveSearchHistory(next);
-      return next;
-    });
+    onRecordSearchHistory(raw);
   };
 
   const handleRemoveHistoryItem = (target: string) => {
-    setSearchHistory((prev) => {
-      const next = prev.filter((item) => item !== target);
-      saveSearchHistory(next);
-      return next;
-    });
+    onRemoveHistoryItem(target);
   };
 
   const handleClearHistory = () => {
-    setSearchHistory([]);
-    try {
-      localStorage.removeItem(SEARCH_HISTORY_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+    onClearHistory();
     setOpenHistorySlot(null);
   };
 
@@ -595,7 +559,7 @@ export function StorefrontView({
       <section
         id="catalog"
         ref={resultsRef}
-        className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16 scroll-mt-20"
+        className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16 scroll-mt-44"
       >
         {/* Always-visible active search bar at top of results section */}
         <div ref={catalogSearchWrapRef} className="relative mb-5">
