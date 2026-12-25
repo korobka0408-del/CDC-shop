@@ -518,8 +518,269 @@ function resolveWarehousePricing(item) {
   };
 }
 
+// src/utils/textEncoding.ts
+var CP1251_HIGH_TO_UNICODE = [
+  1026,
+  1027,
+  8218,
+  1107,
+  8222,
+  8230,
+  8224,
+  8225,
+  // 0x80..0x87
+  8364,
+  8240,
+  1033,
+  8249,
+  1034,
+  1036,
+  1035,
+  1039,
+  // 0x88..0x8F
+  1106,
+  8216,
+  8217,
+  8220,
+  8221,
+  8226,
+  8211,
+  8212,
+  // 0x90..0x97
+  152,
+  8482,
+  1113,
+  8250,
+  1114,
+  1116,
+  1115,
+  1119,
+  // 0x98..0x9F
+  160,
+  1038,
+  1118,
+  1032,
+  164,
+  1168,
+  166,
+  167,
+  // 0xA0..0xA7
+  1025,
+  169,
+  1028,
+  171,
+  172,
+  173,
+  174,
+  1031,
+  // 0xA8..0xAF
+  176,
+  177,
+  1030,
+  1110,
+  1169,
+  181,
+  182,
+  183,
+  // 0xB0..0xB7
+  1105,
+  8470,
+  1108,
+  187,
+  1112,
+  1029,
+  1109,
+  1111,
+  // 0xB8..0xBF
+  // 0xC0..0xFF -> U+0410..U+044F (А..я)
+  ...Array.from({ length: 64 }, (_, i) => 1040 + i)
+];
+var CP1251_UNICODE_TO_BYTE = /* @__PURE__ */ new Map();
+for (let i = 0; i < CP1251_HIGH_TO_UNICODE.length; i += 1) {
+  CP1251_UNICODE_TO_BYTE.set(CP1251_HIGH_TO_UNICODE[i], 128 + i);
+}
+var QUICK_MOJIBAKE_CHAR_RE = /[РСТУÐÑÃ]/;
+var LATIN1_MOJIBAKE_RE = /(?:Ð[\u0080-\u00BF]|Ñ[\u0080-\u00BF]|Ã[\u0080-\u00BF])/g;
+var CYRILLIC_RE = /[А-Яа-яІіЇїЄєҐґ]/g;
+function isUnambiguousMojibakeLeadPair(b1, b2) {
+  if (b1 === 208) {
+    if (b2 >= 144 && b2 <= 191) {
+      return b2 !== 179 && b2 !== 186 && b2 !== 191 && b2 !== 180 && b2 !== 184;
+    }
+    return b2 === 129 || b2 === 132 || b2 === 134 || b2 === 135;
+  }
+  if (b1 === 209) {
+    return b2 >= 128 && b2 <= 159;
+  }
+  if (b1 === 210) {
+    return b2 === 144 || b2 === 145;
+  }
+  return false;
+}
+function isValidUtf8CyrillicPair(b1, b2) {
+  if (b1 === 208) {
+    return b2 >= 144 && b2 <= 191 || b2 === 129 || b2 === 132 || b2 === 134 || b2 === 135;
+  }
+  if (b1 === 209) {
+    return b2 >= 128 && b2 <= 143 || b2 === 145 || b2 === 148 || b2 === 150 || b2 === 151;
+  }
+  if (b1 === 210) {
+    return b2 === 144 || b2 === 145;
+  }
+  return false;
+}
+function toCp1251Byte(codePoint) {
+  if (codePoint < 128) return codePoint;
+  const mapped = CP1251_UNICODE_TO_BYTE.get(codePoint);
+  return mapped !== void 0 ? mapped : -1;
+}
+function countCyrillic(str) {
+  const matches = str.match(CYRILLIC_RE);
+  return matches ? matches.length : 0;
+}
+function countMojibake(str) {
+  if (!str || !QUICK_MOJIBAKE_CHAR_RE.test(str)) return 0;
+  let score = 0;
+  const latinMatches = str.match(LATIN1_MOJIBAKE_RE);
+  if (latinMatches) score += latinMatches.length;
+  for (let i = 0; i < str.length - 1; i += 1) {
+    const c1 = str.charCodeAt(i);
+    if (c1 !== 1056 && c1 !== 1057 && c1 !== 1058) continue;
+    const b1 = toCp1251Byte(c1);
+    const b2 = toCp1251Byte(str.charCodeAt(i + 1));
+    if (b2 < 0) continue;
+    if (isUnambiguousMojibakeLeadPair(b1, b2)) {
+      score += 1;
+      i += 1;
+    } else if (c1 === 1056 && b2 === 191) {
+      const prevIsMojibake = i > 0 && toCp1251Byte(str.charCodeAt(i - 1)) >= 128;
+      const nextIsMojibake = i + 2 < str.length && (str.charCodeAt(i + 2) === 1056 || str.charCodeAt(i + 2) === 1057);
+      if (prevIsMojibake || nextIsMojibake) {
+        score += 1;
+        i += 1;
+      }
+    }
+  }
+  return score;
+}
+var utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+var utf8LooseDecoder = new TextDecoder("utf-8");
+function tryDecodeWholeStringFromCp1251(str) {
+  const bytes = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i += 1) {
+    const b = toCp1251Byte(str.charCodeAt(i));
+    if (b < 0) return null;
+    bytes[i] = b;
+  }
+  try {
+    const decoded = utf8FatalDecoder.decode(bytes);
+    if (decoded.includes("\uFFFD")) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+function tryDecodeWholeStringFromLatin1(str) {
+  const bytes = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code > 255) return null;
+    bytes[i] = code;
+  }
+  try {
+    const decoded = utf8FatalDecoder.decode(bytes);
+    if (decoded.includes("\uFFFD")) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+function repairMojibakePairsInPlace(str) {
+  const outBytes = [];
+  let changed = false;
+  let i = 0;
+  let result = "";
+  const flushBytes = () => {
+    if (outBytes.length === 0) return;
+    result += utf8LooseDecoder.decode(new Uint8Array(outBytes));
+    outBytes.length = 0;
+  };
+  while (i < str.length) {
+    const c1 = str.charCodeAt(i);
+    if (i + 1 < str.length) {
+      if (c1 === 1056 || c1 === 1057 || c1 === 1058) {
+        const b1 = toCp1251Byte(c1);
+        const b2 = toCp1251Byte(str.charCodeAt(i + 1));
+        if (b2 >= 0 && isValidUtf8CyrillicPair(b1, b2)) {
+          outBytes.push(b1, b2);
+          changed = true;
+          i += 2;
+          continue;
+        }
+      }
+      if (c1 === 208 || c1 === 209 || c1 === 210) {
+        const b2 = str.charCodeAt(i + 1);
+        if (b2 <= 255 && isValidUtf8CyrillicPair(c1, b2)) {
+          outBytes.push(c1, b2);
+          changed = true;
+          i += 2;
+          continue;
+        }
+      }
+    }
+    flushBytes();
+    result += str[i];
+    i += 1;
+  }
+  flushBytes();
+  return changed ? result : str;
+}
+function fixMojibakeText(input) {
+  if (!input || !QUICK_MOJIBAKE_CHAR_RE.test(input)) return input;
+  let current = input;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const beforeScore = countMojibake(current);
+    if (beforeScore === 0) break;
+    const beforeCyr = countCyrillic(current);
+    let best = current;
+    let bestScore = beforeScore;
+    const cpWhole = tryDecodeWholeStringFromCp1251(current);
+    if (cpWhole !== null) {
+      const s = countMojibake(cpWhole);
+      if (s < bestScore) {
+        best = cpWhole;
+        bestScore = s;
+      }
+    }
+    if (best === current) {
+      const l1Whole = tryDecodeWholeStringFromLatin1(current);
+      if (l1Whole !== null) {
+        const s = countMojibake(l1Whole);
+        if (s < bestScore) {
+          best = l1Whole;
+          bestScore = s;
+        }
+      }
+    }
+    if (best === current) {
+      const repaired = repairMojibakePairsInPlace(current);
+      if (repaired !== current) {
+        const s = countMojibake(repaired);
+        const afterCyr = countCyrillic(repaired);
+        if (s < beforeScore && afterCyr >= Math.floor(beforeCyr * 0.4)) {
+          best = repaired;
+          bestScore = s;
+        }
+      }
+    }
+    if (best === current) break;
+    current = best;
+  }
+  return current;
+}
+
 // server/searchQuery.ts
-var CYRILLIC_RE = /[а-яіїєґёыэъ]/i;
+var CYRILLIC_RE2 = /[а-яіїєґёыэъ]/i;
 var DIGIT_RE = /\d/;
 var ASCII_ARTICLE_RE = /^[A-Za-z0-9][A-Za-z0-9\-_./\s]*$/;
 var FILLER_WORDS = /* @__PURE__ */ new Set([
@@ -841,7 +1102,7 @@ function cleanVehicleToken(raw) {
 function isOemArticleQuery(raw) {
   const cleaned = raw.trim().replace(/^[«»"']+|[«»"']+$/g, "").trim();
   if (!cleaned) return false;
-  if (CYRILLIC_RE.test(cleaned)) return false;
+  if (CYRILLIC_RE2.test(cleaned)) return false;
   if (!DIGIT_RE.test(cleaned)) return false;
   if (!ASCII_ARTICLE_RE.test(cleaned)) return false;
   const compact = cleaned.replace(/[\s\-_./]+/g, "");
@@ -4443,7 +4704,9 @@ function parseAutotechnicsCsv(csvContent) {
     "	": (headerLine.match(/\t/g) || []).length
   };
   const delimiter = counts[";"] >= counts[","] && counts[";"] >= counts["	"] ? ";" : counts["	"] > counts[","] ? "	" : ",";
-  const headers = splitCsvLine(headerLine, delimiter).map((h) => h.replace(/^"|"$/g, "").trim());
+  const headers = splitCsvLine(headerLine, delimiter).map(
+    (h) => fixMojibakeText(h.replace(/^"|"$/g, "").trim())
+  );
   const lowerHeaders = headers.map((h) => h.toLowerCase());
   const findIdx = (candidates) => {
     for (const cand of candidates) {
@@ -4492,12 +4755,12 @@ function parseAutotechnicsCsv(csvContent) {
     const cols = splitCsvLine(lines[i], delimiter).map((c) => c.replace(/^"|"$/g, "").trim());
     if (cols.length < 2) continue;
     if (hasAutotechnicsLayout) {
-      const brand = (brandIdx >= 0 ? cols[brandIdx] : "") || "OEM";
+      const brand = fixMojibakeText((brandIdx >= 0 ? cols[brandIdx] : "") || "OEM");
       const itemNo = itemNoIdx >= 0 ? cols[itemNoIdx] : "";
       const catItemNo = catItemNoIdx >= 0 ? cols[catItemNoIdx] : "";
       const rawSku = itemNo || catItemNo;
       const rawOem = catItemNo || itemNo;
-      const title = (nameIdx >= 0 ? cols[nameIdx] : "") || `${brand} ${rawSku}`;
+      const title = fixMojibakeText((nameIdx >= 0 ? cols[nameIdx] : "") || "") || `${brand} ${rawSku}`;
       const price = priceIdx >= 0 ? toNumber(cols[priceIdx]) : 0;
       let totalStock = 0;
       const activeWarehouses = [];
@@ -4514,7 +4777,7 @@ function parseAutotechnicsCsv(csvContent) {
         const daysRaw = daysIdx >= 0 ? toNumber(cols[daysIdx]) : 0;
         const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
         const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 4;
-        const catStr = catIdx >= 0 ? cols[catIdx] : "";
+        const catStr = fixMojibakeText(catIdx >= 0 ? cols[catIdx] : "");
         records.push({
           id: `autotechnics-${brand}-${cleanSku}-${i - 1}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-"),
           sku: cleanSku,
@@ -4541,7 +4804,7 @@ function parseAutotechnicsCsv(csvContent) {
     }
     const row = {};
     headers.forEach((h, idx) => {
-      row[h] = cols[idx] ?? "";
+      row[h] = fixMojibakeText(cols[idx] ?? "");
     });
     const rec = mapExternalRow(row, "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441", 2, 4, i - 1);
     if (rec && rec.stock > 0) {
@@ -6272,12 +6535,18 @@ function toPublicProduct(rec, markupPercent) {
   const label = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
   const pricing = resolveServerDiscountPricing(rec, markupPercent);
   const image = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" ? resolveWarehousePhoto(rec, db.warehousePhotos) : rec.image?.trim() || void 0;
+  const cleanTitle = rec.source === "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441" ? fixMojibakeText(rec.title) : rec.title;
+  const cleanBrand = rec.source === "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441" ? fixMojibakeText(rec.brand) : rec.brand;
+  const cleanDescription = rec.source === "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441" ? fixMojibakeText(rec.description) : rec.description;
+  const cleanSpecs = rec.source === "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441" ? Object.fromEntries(
+    Object.entries(rec.specs || {}).map(([k, v]) => [fixMojibakeText(k), fixMojibakeText(v)])
+  ) : rec.specs;
   return {
     id: rec.id,
     sku: rec.sku,
     oem: rec.oem,
-    brand: rec.brand,
-    title: rec.title,
+    brand: cleanBrand,
+    title: cleanTitle,
     categoryId: rec.categoryId,
     price: pricing.price,
     baseSalePrice: pricing.baseSalePrice,
@@ -6290,8 +6559,8 @@ function toPublicProduct(rec, markupPercent) {
     deliveryDaysMin: inWarehouseNow ? 0 : rec.deliveryDaysMin,
     deliveryDaysMax: inWarehouseNow ? 0 : rec.deliveryDaysMax,
     compatibility: rec.compatibility,
-    description: rec.description,
-    specs: rec.specs,
+    description: cleanDescription,
+    specs: cleanSpecs,
     image,
     imageUrl: image
   };
@@ -6600,6 +6869,14 @@ async function searchCatalog(options) {
   for (const d of discoveredArticles) {
     const tok = normKey(d.article);
     if (tok.length >= 3) allAnalogueCodes.add(tok);
+  }
+  for (const rec of supplierPool) {
+    if (rec.id.startsWith("utr-") || rec.id.startsWith("autonova-")) {
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+      if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
+    }
   }
   for (const rec of supplierMatches) {
     const skuTok = normKey(rec.sku);

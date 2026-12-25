@@ -1005,6 +1005,7 @@ export default function App() {
       <Header
         storefront={storefront}
         isLoadingSettings={isLoadingSettings}
+        isSearching={loading}
         cutoff={cutoff}
         cartCount={cartCount}
         customer={customer}

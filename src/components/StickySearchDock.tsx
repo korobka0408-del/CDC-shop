@@ -29,6 +29,7 @@ interface StickySearchDockProps {
   onSelectCar: (car: SelectedCar, partQuery: string) => void;
   onClearCar: () => void;
   stickyVinInputRef: React.RefObject<HTMLInputElement | null>;
+  isSearching?: boolean;
 }
 
 export function StickySearchDock({
@@ -46,6 +47,7 @@ export function StickySearchDock({
   onSelectCar,
   onClearCar,
   stickyVinInputRef,
+  isSearching = false,
 }: StickySearchDockProps) {
   const dockRef = useRef<HTMLDivElement>(null);
   const articleInputRef = useRef<HTMLInputElement>(null);
@@ -228,7 +230,11 @@ export function StickySearchDock({
                 aria-expanded={activeMode === 'article'}
                 className={modeBtnClass('article')}
               >
-                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                {isSearching ? (
+                  <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                )}
                 <span className="truncate hidden sm:inline">За артикулом / назвою</span>
                 <span className="truncate sm:hidden">Артикул / назва</span>
                 <ChevronDown
@@ -333,7 +339,11 @@ export function StickySearchDock({
             <div className="relative max-w-3xl mx-auto">
               <form onSubmit={handleArticleSubmit} className="flex flex-col sm:flex-row gap-2" role="search">
                 <div className="relative flex-1 flex items-center">
-                  <Search className="w-4 h-4 text-[#64748B] ml-3.5 shrink-0 pointer-events-none" />
+                  {isSearching ? (
+                    <Loader2 className="w-4 h-4 text-[#1D4ED8] ml-3.5 shrink-0 pointer-events-none animate-spin" />
+                  ) : (
+                    <Search className="w-4 h-4 text-[#64748B] ml-3.5 shrink-0 pointer-events-none" />
+                  )}
                   <input
                     ref={articleInputRef}
                     type="text"
@@ -374,9 +384,11 @@ export function StickySearchDock({
                 <div className="flex items-center gap-2">
                   <button
                     type="submit"
-                    className="flex-1 sm:flex-none px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
+                    disabled={isSearching}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-75 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
                   >
-                    Знайти
+                    {isSearching && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{isSearching ? 'Пошук...' : 'Знайти'}</span>
                   </button>
                   <button
                     type="button"
@@ -585,10 +597,11 @@ export function StickySearchDock({
                 />
                 <button
                   type="submit"
-                  disabled={!make || !model}
-                  className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
+                  disabled={!make || !model || isSearching}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
                 >
-                  Знайти для цього авто
+                  {isSearching && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{isSearching ? 'Пошук...' : 'Знайти для цього авто'}</span>
                 </button>
               </div>
             </form>

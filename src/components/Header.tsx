@@ -46,6 +46,7 @@ interface HeaderProps {
   onSelectCar: (car: SelectedCar, partQuery: string) => void;
   onClearCar: () => void;
   stickyVinInputRef: React.RefObject<HTMLInputElement | null>;
+  isSearching?: boolean;
 }
 
 export function Header({
@@ -75,6 +76,7 @@ export function Header({
   onSelectCar,
   onClearCar,
   stickyVinInputRef,
+  isSearching = false,
 }: HeaderProps) {
   const [logoFailed, setLogoFailed] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -404,6 +406,7 @@ export function Header({
           onSelectCar={onSelectCar}
           onClearCar={onClearCar}
           stickyVinInputRef={stickyVinInputRef}
+          isSearching={isSearching}
         />
       )}
 

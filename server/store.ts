@@ -28,6 +28,7 @@ import {
   type StorefrontConfig,
   type UniqueTradeMode,
 } from '../src/types';
+import { fixMojibakeText } from '../src/utils/textEncoding';
 import {
   AUTONOVA_AUTH,
   AUTONOVA_BASE,
@@ -1837,12 +1838,22 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
     rec.source === 'Наш склад'
       ? resolveWarehousePhoto(rec, db.warehousePhotos)
       : rec.image?.trim() || undefined;
+  const cleanTitle = rec.source === 'Автотехнікс' ? fixMojibakeText(rec.title) : rec.title;
+  const cleanBrand = rec.source === 'Автотехнікс' ? fixMojibakeText(rec.brand) : rec.brand;
+  const cleanDescription =
+    rec.source === 'Автотехнікс' ? fixMojibakeText(rec.description) : rec.description;
+  const cleanSpecs =
+    rec.source === 'Автотехнікс'
+      ? Object.fromEntries(
+          Object.entries(rec.specs || {}).map(([k, v]) => [fixMojibakeText(k), fixMojibakeText(v)])
+        )
+      : rec.specs;
   return {
     id: rec.id,
     sku: rec.sku,
     oem: rec.oem,
-    brand: rec.brand,
-    title: rec.title,
+    brand: cleanBrand,
+    title: cleanTitle,
     categoryId: rec.categoryId,
     price: pricing.price,
     baseSalePrice: pricing.baseSalePrice,
@@ -1855,8 +1866,8 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
     deliveryDaysMin: inWarehouseNow ? 0 : rec.deliveryDaysMin,
     deliveryDaysMax: inWarehouseNow ? 0 : rec.deliveryDaysMax,
     compatibility: rec.compatibility,
-    description: rec.description,
-    specs: rec.specs,
+    description: cleanDescription,
+    specs: cleanSpecs,
     image,
     imageUrl: image,
   };
@@ -2295,6 +2306,14 @@ export async function searchCatalog(options: {
   for (const d of discoveredArticles) {
     const tok = normKey(d.article);
     if (tok.length >= 3) allAnalogueCodes.add(tok);
+  }
+  for (const rec of supplierPool) {
+    if (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-')) {
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+      if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
+    }
   }
   for (const rec of supplierMatches) {
     const skuTok = normKey(rec.sku);

@@ -31,6 +31,7 @@ import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import { CdcMark } from './CdcMark';
 import { ProductVisual } from './ProductVisual';
 import { SearchHistoryDropdown } from './SearchHistoryDropdown';
+import { SearchLoadingState } from './SearchLoadingState';
 import { VinCatalogWorkspace } from './VinCatalogWorkspace';
 
 interface StorefrontViewProps {
@@ -322,7 +323,11 @@ export function StorefrontView({
                 role="search"
               >
                 <div className="relative flex-1 flex items-center">
-                  <Search className="w-5 h-5 text-[#64748B] ml-3.5 shrink-0 pointer-events-none" />
+                  {loading ? (
+                    <Loader2 className="w-5 h-5 text-[#1D4ED8] ml-3.5 shrink-0 pointer-events-none animate-spin" />
+                  ) : (
+                    <Search className="w-5 h-5 text-[#64748B] ml-3.5 shrink-0 pointer-events-none" />
+                  )}
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -345,7 +350,7 @@ export function StorefrontView({
                     aria-label="Пошук автозапчастин за OEM-артикулом, назвою або 17-значним VIN-кодом"
                     className="w-full py-3 pl-3 pr-9 text-sm sm:text-base text-[#111827] placeholder:text-[#64748B] bg-transparent focus:outline-none"
                   />
-                  {searchInput && (
+                  {searchInput && !loading && (
                     <button
                       type="button"
                       onClick={() => {
@@ -362,9 +367,11 @@ export function StorefrontView({
                 </div>
                 <button
                   type="submit"
-                  className="px-6 py-3 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+                  disabled={loading}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-75 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
                 >
-                  {storefront.heroCta}
+                  {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{loading ? 'Пошук...' : storefront.heroCta}</span>
                 </button>
               </form>
 
@@ -626,22 +633,7 @@ export function StorefrontView({
             )}
 
             {loading ? (
-              <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="bg-white rounded-xl border border-[#E2E6EC] overflow-hidden animate-pulse"
-                  >
-                    <div className="aspect-[4/3] bg-[#EAECEF]" />
-                    <div className="p-5 space-y-3">
-                      <div className="h-3 w-28 bg-[#EAECEF] rounded" />
-                      <div className="h-5 w-3/4 bg-[#EAECEF] rounded" />
-                      <div className="h-4 w-1/2 bg-[#EAECEF] rounded" />
-                      <div className="h-10 w-full bg-[#EAECEF] rounded-lg mt-4" />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <SearchLoadingState />
             ) : products.length === 0 ? (
               <div className="mt-8 bg-white rounded-xl border border-[#E2E6EC] p-10 text-center">
                 <p className="text-base font-bold text-[#111827]">

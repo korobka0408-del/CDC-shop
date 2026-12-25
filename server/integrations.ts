@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import type { CategoryId, PartSource } from '../src/types';
 import { extractWarehouseSku, resolveWarehousePricing, roundMoney } from '../src/utils/warehouseMapping';
+import { fixMojibakeText } from '../src/utils/textEncoding';
 import { extractPureArticle, isOemArticleQuery, stripQueryNoise } from './searchQuery';
 
 export interface InventoryRecord {
@@ -4600,7 +4601,9 @@ export function parseAutotechnicsCsv(csvContent: string): InventoryRecord[] {
       ? '\t'
       : ',';
 
-  const headers = splitCsvLine(headerLine, delimiter).map((h) => h.replace(/^"|"$/g, '').trim());
+  const headers = splitCsvLine(headerLine, delimiter).map((h) =>
+    fixMojibakeText(h.replace(/^"|"$/g, '').trim())
+  );
   const lowerHeaders = headers.map((h) => h.toLowerCase());
 
   const findIdx = (candidates: string[]): number => {
@@ -4657,12 +4660,12 @@ export function parseAutotechnicsCsv(csvContent: string): InventoryRecord[] {
     if (cols.length < 2) continue;
 
     if (hasAutotechnicsLayout) {
-      const brand = (brandIdx >= 0 ? cols[brandIdx] : '') || 'OEM';
+      const brand = fixMojibakeText((brandIdx >= 0 ? cols[brandIdx] : '') || 'OEM');
       const itemNo = itemNoIdx >= 0 ? cols[itemNoIdx] : '';
       const catItemNo = catItemNoIdx >= 0 ? cols[catItemNoIdx] : '';
       const rawSku = itemNo || catItemNo;
       const rawOem = catItemNo || itemNo;
-      const title = (nameIdx >= 0 ? cols[nameIdx] : '') || `${brand} ${rawSku}`;
+      const title = fixMojibakeText((nameIdx >= 0 ? cols[nameIdx] : '') || '') || `${brand} ${rawSku}`;
       const price = priceIdx >= 0 ? toNumber(cols[priceIdx]) : 0;
       let totalStock = 0;
       const activeWarehouses: string[] = [];
@@ -4679,7 +4682,7 @@ export function parseAutotechnicsCsv(csvContent: string): InventoryRecord[] {
         const daysRaw = daysIdx >= 0 ? toNumber(cols[daysIdx]) : 0;
         const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
         const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 4;
-        const catStr = catIdx >= 0 ? cols[catIdx] : '';
+        const catStr = fixMojibakeText(catIdx >= 0 ? cols[catIdx] : '');
         records.push({
           id: `autotechnics-${brand}-${cleanSku}-${i - 1}`
             .toLowerCase()
@@ -4709,7 +4712,7 @@ export function parseAutotechnicsCsv(csvContent: string): InventoryRecord[] {
 
     const row: Record<string, unknown> = {};
     headers.forEach((h, idx) => {
-      row[h] = cols[idx] ?? '';
+      row[h] = fixMojibakeText(cols[idx] ?? '');
     });
     const rec = mapExternalRow(row, 'Автотехнікс', 2, 4, i - 1);
     if (rec && rec.stock > 0) {

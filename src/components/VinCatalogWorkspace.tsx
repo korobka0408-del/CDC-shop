@@ -7,12 +7,14 @@ import {
   ChevronRight,
   Clock,
   Layers,
+  Loader2,
   Pencil,
   Search,
   ShoppingCart,
   Truck,
   X,
 } from 'lucide-react';
+import { SearchLoadingState } from './SearchLoadingState';
 import {
   formatPriceUAH,
   formatVinVehicleTitle,
@@ -591,7 +593,11 @@ export function VinCatalogWorkspace({
           {/* Inline search under this vehicle */}
           <form onSubmit={handlePartSearchSubmit} className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-[#BFDBFE]">
             <div className="relative flex-1 flex items-center">
-              <Search className="w-4 h-4 text-[#64748B] ml-3 shrink-0 pointer-events-none absolute" />
+              {loading ? (
+                <Loader2 className="w-4 h-4 text-[#1D4ED8] ml-3 shrink-0 pointer-events-none absolute animate-spin" />
+              ) : (
+                <Search className="w-4 h-4 text-[#64748B] ml-3 shrink-0 pointer-events-none absolute" />
+              )}
               <input
                 type="text"
                 value={partQuery}
@@ -602,9 +608,11 @@ export function VinCatalogWorkspace({
             </div>
             <button
               type="submit"
-              className="px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={loading}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-75 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Знайти деталь
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>{loading ? 'Пошук...' : 'Знайти деталь'}</span>
             </button>
           </form>
         </div>
@@ -688,22 +696,7 @@ export function VinCatalogWorkspace({
           </div>
 
           {loading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="p-4 border border-[#E2E6EC] rounded-xl flex items-center gap-4 animate-pulse"
-                >
-                  <div className="w-[76px] h-[76px] bg-[#EAECEF] rounded-lg shrink-0" />
-                  <div className="flex-1 space-y-2.5">
-                    <div className="h-3 w-40 bg-[#EAECEF] rounded" />
-                    <div className="h-4 w-3/4 bg-[#EAECEF] rounded" />
-                    <div className="h-3 w-48 bg-[#EAECEF] rounded" />
-                  </div>
-                  <div className="h-9 w-24 bg-[#EAECEF] rounded-lg shrink-0" />
-                </div>
-              ))}
-            </div>
+            <SearchLoadingState compact />
           ) : totalCount === 0 ? (
             <div className="py-10 text-center">
               <p className="text-sm font-bold text-[#111827]">

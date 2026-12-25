@@ -1,4 +1,7 @@
 import type { CategoryId, PublicProduct } from '../types';
+import { decodeCsvArrayBuffer, fixMojibakeText } from './textEncoding';
+
+export { fixMojibakeText };
 
 export const AUTOTECHNICS_IDB_NAME = 'cdc_shop_autotechnics_db';
 export const AUTOTECHNICS_IDB_VERSION = 3;
@@ -112,65 +115,15 @@ function formatDeliveryLabel(minDays: number, maxDays: number): string {
   return `Доставка: ${minDays}–${maxDays} ${word}`;
 }
 
-function countCyrillic(str: string): number {
-  const matches = str.match(/[А-Яа-яІіЇїЄєҐґ]/g);
-  return matches ? matches.length : 0;
-}
-
-function countMojibake(str: string): number {
-  const matches = str.match(/(?:Ð[\u0080-\u00BF]|Ñ[\u0080-\u00BF]|Ã[\u0080-\u00BF])/g);
-  return matches ? matches.length : 0;
-}
-
 /**
  * Decodes an ArrayBuffer automatically detecting UTF-8 vs Windows-1251
- * so Ukrainian part names and warehouse labels render without garbled text.
+ * and repairing double-encoded UTF-8/CP1251 mojibake (e.g. `Р¤С–Р»СЊС‚СЂ` -> `Фільтр`).
  */
 export function decodeAutotechnicsBuffer(buffer: ArrayBuffer): {
   text: string;
   encoding: 'utf-8' | 'windows-1251';
 } {
-  const bytes = new Uint8Array(buffer);
-  const hasUtf8Bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-  if (hasUtf8Bom) {
-    const text = new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
-    return { text, encoding: 'utf-8' };
-  }
-
-  let utf8Text = '';
-  let utf8Ok = false;
-  try {
-    utf8Text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    utf8Ok = !utf8Text.includes('\uFFFD');
-  } catch {
-    utf8Ok = false;
-  }
-
-  if (utf8Ok) {
-    const utf8Mojibake = countMojibake(utf8Text.slice(0, 8000));
-    if (utf8Mojibake === 0) {
-      return { text: utf8Text.replace(/^\uFEFF/, ''), encoding: 'utf-8' };
-    }
-    try {
-      const winText = new TextDecoder('windows-1251').decode(bytes);
-      if (countCyrillic(winText.slice(0, 8000)) > countCyrillic(utf8Text.slice(0, 8000))) {
-        return { text: winText.replace(/^\uFEFF/, ''), encoding: 'windows-1251' };
-      }
-    } catch {
-      // Keep UTF-8 if Windows-1251 isn't supported
-    }
-    return { text: utf8Text.replace(/^\uFEFF/, ''), encoding: 'utf-8' };
-  }
-
-  try {
-    const winText = new TextDecoder('windows-1251').decode(bytes);
-    return { text: winText.replace(/^\uFEFF/, ''), encoding: 'windows-1251' };
-  } catch {
-    return {
-      text: new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, ''),
-      encoding: 'utf-8',
-    };
-  }
+  return decodeCsvArrayBuffer(buffer);
 }
 
 export function parseAutotechnicsCsvRows(csvContent: string): {
@@ -196,7 +149,9 @@ export function parseAutotechnicsCsvRows(csvContent: string): {
         ? '\t'
         : ',';
 
-  const headers = splitCsvLine(headerLine, delimiter).map((h) => h.replace(/^"|"$/g, '').trim());
+  const headers = splitCsvLine(headerLine, delimiter).map((h) =>
+    fixMojibakeText(h.replace(/^"|"$/g, '').trim())
+  );
   const lowerHeaders = headers.map((h) => h.toLowerCase());
 
   const findIdx = (candidates: string[]): number => {
@@ -255,7 +210,7 @@ export function parseAutotechnicsCsvRows(csvContent: string): {
     const cols = splitCsvLine(lines[i], delimiter).map((c) => c.replace(/^"|"$/g, '').trim());
     if (cols.length < 2) continue;
 
-    const brand = (brandIdx >= 0 ? cols[brandIdx] : '') || 'OEM';
+    const brand = fixMojibakeText((brandIdx >= 0 ? cols[brandIdx] : '') || 'OEM');
     const itemNo = itemNoIdx >= 0 ? cols[itemNoIdx] : '';
     const catItemNo = catItemNoIdx >= 0 ? cols[catItemNoIdx] : '';
     const rawSku = itemNo || catItemNo;
@@ -278,11 +233,12 @@ export function parseAutotechnicsCsvRows(csvContent: string): {
 
     const cleanSku = rawSku.toUpperCase().replace(/\s+/g, '');
     const cleanOem = (rawOem || rawSku).toUpperCase().replace(/\s+/g, '');
-    const title = (nameIdx >= 0 ? cols[nameIdx] : '') || `${brand} ${cleanSku}`;
+    const rawName = nameIdx >= 0 ? cols[nameIdx] : '';
+    const title = fixMojibakeText(rawName) || `${brand} ${cleanSku}`;
     const daysRaw = daysIdx >= 0 ? toNumber(cols[daysIdx]) : 0;
     const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
     const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 4;
-    const catStr = catIdx >= 0 ? cols[catIdx] : '';
+    const catStr = fixMojibakeText(catIdx >= 0 ? cols[catIdx] : '');
 
     rows.push({
       id: `at_idb_${brand}_${cleanSku}_${i - 1}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
@@ -364,7 +320,7 @@ export async function saveAutotechnicsCsvFileToDb(
         tx.onerror = () => reject(tx.error || new Error('Failed to clear IndexedDB'));
       });
 
-      const chunkSize = 500;
+      const chunkSize = 2000;
       for (let i = 0; i < rows.length; i += chunkSize) {
         const chunk = rows.slice(i, i + chunkSize);
         await new Promise<void>((resolve, reject) => {
@@ -426,11 +382,13 @@ export async function getAutotechnicsDbSummary(): Promise<AutotechnicsDbSummary 
           }
           resolve({
             count: res.count || 0,
-            filename: res.filename || '',
+            filename: fixMojibakeText(res.filename || ''),
             updatedAt: res.updatedAt || '',
             encoding: res.encoding === 'windows-1251' ? 'windows-1251' : 'utf-8',
             markupPercent: typeof res.markupPercent === 'number' ? res.markupPercent : 25,
-            warehouses: Array.isArray(res.warehouses) ? res.warehouses : [],
+            warehouses: Array.isArray(res.warehouses)
+              ? res.warehouses.map((w) => fixMojibakeText(w))
+              : [],
           });
         };
         req.onerror = () => reject(req.error);
@@ -464,14 +422,19 @@ export async function clearAutotechnicsDb(): Promise<void> {
 }
 
 function rowToPublicProduct(row: AutotechnicsIndexedRow, markupPercent: number): PublicProduct {
+  const cleanTitle = fixMojibakeText(row.title);
+  const cleanBrand = fixMojibakeText(row.brand);
+  const cleanWarehouses = Array.isArray(row.warehouses)
+    ? row.warehouses.map((w) => fixMojibakeText(w))
+    : [];
   const retailPrice = Math.round(row.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
   const deliveryLabel = formatDeliveryLabel(row.deliveryDaysMin, row.deliveryDaysMax);
   return {
     id: row.id,
     sku: row.sku,
     oem: row.oem,
-    brand: row.brand,
-    title: row.title,
+    brand: cleanBrand,
+    title: cleanTitle,
     categoryId: row.categoryId,
     price: retailPrice,
     baseSalePrice: retailPrice,
@@ -482,12 +445,12 @@ function rowToPublicProduct(row: AutotechnicsIndexedRow, markupPercent: number):
     deliveryDaysMin: row.deliveryDaysMin,
     deliveryDaysMax: row.deliveryDaysMax,
     compatibility: ['Уточнюйте сумісність за VIN'],
-    description: `${row.title} виробництва ${row.brand}. Артикул ${row.sku}.`,
+    description: `${cleanTitle} виробництва ${cleanBrand}. Артикул ${row.sku}.`,
     specs: {
       Артикул: row.sku,
       OEM: row.oem,
-      Виробник: row.brand,
-      ...(row.warehouses.length > 0 ? { Склади: row.warehouses.join(', ') } : {}),
+      Виробник: cleanBrand,
+      ...(cleanWarehouses.length > 0 ? { Склади: cleanWarehouses.join(', ') } : {}),
     },
   };
 }
@@ -563,15 +526,17 @@ export async function searchAutotechnicsDb(params: {
         let scanned = 0;
         req.onsuccess = () => {
           const cursor = req.result;
-          if (!cursor || matched.size >= 60 || scanned >= 50000) {
+          if (!cursor || matched.size >= 60 || scanned >= 150000) {
             resolve();
             return;
           }
           scanned += 1;
           const row = cursor.value as AutotechnicsIndexedRow;
           const catOk = !categoryId || row.categoryId === categoryId;
+          const cleanLower = `${fixMojibakeText(row.brand)} ${row.sku} ${row.oem} ${fixMojibakeText(row.title)}`.toLowerCase();
           const textOk =
-            queryWords.length === 0 || queryWords.every((w) => row.titleLower.includes(w));
+            queryWords.length === 0 ||
+            queryWords.every((w) => row.titleLower.includes(w) || cleanLower.includes(w));
           if (catOk && textOk) {
             matched.set(row.id, row);
           }
