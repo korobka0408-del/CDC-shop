@@ -677,10 +677,12 @@ export function AdminView({
         }),
       });
       const data = await res.json();
+      const apiVer = typeof data.apiVersion === 'string' && data.apiVersion.trim() ? data.apiVersion.trim() : 'v3';
+      const versionTag = `[${apiVer}]`;
       const authStatusText = data.authStatus ? `HTTP ${data.authStatus}` : 'немає відповіді';
       const catalogText = `${data.catalogCount ?? 0} шт.${data.catalogStatus ? ` (HTTP ${data.catalogStatus})` : ''}`;
       const priceText = data.priceResponseNote || (Array.isArray(data.priceStatuses) && data.priceStatuses.length > 0 ? `HTTP ${data.priceStatuses.join(', ')}` : '—');
-      const detailsLine = `Авторизація: ${authStatusText} · Артикулів у каталозі: ${catalogText} · Сервер цін: ${priceText}`;
+      const detailsLine = `${versionTag} Авторизація: ${authStatusText} · Артикулів у каталозі: ${catalogText} · Сервер цін: ${priceText}`;
 
       const rawPreview =
         typeof data.rawPricePreview === 'string' && data.rawPricePreview.trim()
@@ -690,7 +692,7 @@ export function AdminView({
       if (!res.ok || !data.ok) {
         setAutonovaTestResult({
           ok: false,
-          text: data.error || 'Не вдалося підключитися до АвтоНова-Д.',
+          text: `${versionTag} ${data.error || 'Не вдалося підключитися до АвтоНова-Д.'}`,
           details: detailsLine,
           rawPreview,
         });
@@ -702,13 +704,13 @@ export function AdminView({
           : '';
         setAutonovaTestResult({
           ok: true,
-          text: `Успішно! Знайдено позицій із наявністю > 0: ${data.inStockCount}${sample}.`,
+          text: `${versionTag} Успішно! Знайдено позицій із наявністю > 0: ${data.inStockCount}${sample}.`,
           details: detailsLine,
         });
       } else {
         setAutonovaTestResult({
           ok: true,
-          text: `Авторизація успішна, але за запитом 06A115561B знайдено 0 позицій у наявності (артикулів у каталозі: ${data.catalogCount ?? 0}).`,
+          text: `${versionTag} Авторизація успішна, але за запитом 06A115561B знайдено 0 позицій у наявності (артикулів у каталозі: ${data.catalogCount ?? 0}).`,
           details: detailsLine,
           rawPreview,
         });
@@ -716,7 +718,7 @@ export function AdminView({
     } catch {
       setAutonovaTestResult({
         ok: false,
-        text: 'Помилка зʼєднання із сервером під час тесту АвтоНова-Д.',
+        text: '[v3] Помилка зʼєднання із сервером під час тесту АвтоНова-Д.',
       });
     } finally {
       setTestingAutonova(false);

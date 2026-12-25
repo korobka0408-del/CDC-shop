@@ -815,6 +815,7 @@ export function createApiRouter() {
     if (!diag.ok) {
       res.status(502).json({
         ok: false,
+        apiVersion: diag.apiVersion || 'v3',
         query,
         error: diag.error || 'Помилка перевірки зʼєднання з АвтоНова-Д.',
         authStatus: diag.authStatus,
@@ -822,6 +823,7 @@ export function createApiRouter() {
         catalogCount: diag.catalogCount,
         priceStatuses: diag.priceStatuses,
         priceResponseNote: diag.priceResponseNote,
+        uniqueAnaloguesCount: diag.uniqueAnaloguesCount ?? 0,
         inStockCount: 0,
       });
       return;
@@ -831,12 +833,14 @@ export function createApiRouter() {
     const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
     res.json({
       ok: true,
+      apiVersion: diag.apiVersion || 'v3',
       query,
       authStatus: diag.authStatus,
       catalogStatus: diag.catalogStatus ?? 200,
       catalogCount: diag.catalogCount,
       priceStatuses: diag.priceStatuses,
       priceResponseNote: diag.priceResponseNote,
+      uniqueAnaloguesCount: diag.uniqueAnaloguesCount ?? 0,
       ...(diag.rawPricePreview ? { rawPricePreview: diag.rawPricePreview } : {}),
       inStockCount: diag.inStockCount,
       sample: sample
