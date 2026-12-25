@@ -601,12 +601,26 @@ export default function App() {
       setSearchError(null);
       try {
         const params = new URLSearchParams();
-        if (trimmedQ) params.set('q', trimmedQ);
+        const searchQueryForApi = isArticleQuery ? trimmedQ.toUpperCase() : trimmedQ;
+        if (searchQueryForApi) params.set('q', searchQueryForApi);
         if (category !== 'all') params.set('category', category);
         if (group !== 'all') params.set('group', group);
         if (activeVehicle?.make?.trim()) params.set('make', activeVehicle.make.trim());
         if (activeVehicle?.model?.trim()) params.set('model', activeVehicle.model.trim());
-        const res = await fetch(`/api/search?${params.toString()}`);
+
+        const shouldQueryIdb = !isVinSearch && Boolean(trimmedQ || category !== 'all');
+        const idbDirectPromise = shouldQueryIdb
+          ? searchAutotechnicsDb({
+              query: searchQueryForApi,
+              categoryId: category,
+              strictArticle: isArticleQuery,
+            }).catch(() => [] as PublicProduct[])
+          : Promise.resolve([] as PublicProduct[]);
+
+        const [res, directIdbItems] = await Promise.all([
+          fetch(`/api/search?${params.toString()}`),
+          idbDirectPromise,
+        ]);
         if (!res.ok) throw new Error('search_failed');
         const data = await res.json();
         const serverItems = (data.items || []) as PublicProduct[];
@@ -624,69 +638,149 @@ export default function App() {
             setProducts(serverItems);
           }
         } else {
-          let mergedItems = serverItems;
-          if (!isVinSearch && (trimmedQ || category !== 'all')) {
-            const idbItems = await searchAutotechnicsDb({
-              query: trimmedQ,
+          const norm = (s: string) =>
+            (s || '').toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
+          const targetArticleNorm = isArticleQuery ? norm(searchQueryForApi) : '';
+
+          let idbItems = directIdbItems;
+          if (shouldQueryIdb && !isArticleQuery && analogueCodes.length > 0) {
+            const crossIdbItems = await searchAutotechnicsDb({
+              query: searchQueryForApi,
               analogueCodes,
               categoryId: category,
+              strictArticle: false,
             }).catch(() => [] as PublicProduct[]);
-            if (idbItems.length > 0) {
-              const norm = (s: string) =>
-                (s || '').toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
-              const photoBySku = new Map<string, string>();
-              const byKey = new Map<string, PublicProduct>();
-              const warehouseItems: PublicProduct[] = [];
-              const supplierItems: PublicProduct[] = [];
-              for (const item of serverItems) {
-                const skuKey = norm(item.sku);
-                if (item.image && skuKey && !photoBySku.has(skuKey)) {
-                  photoBySku.set(skuKey, item.image);
-                }
-                if (item.inWarehouseNow) {
-                  warehouseItems.push(item);
-                  byKey.set(`${norm(item.brand)}|${skuKey}`, item);
-                } else {
-                  supplierItems.push(item);
-                  byKey.set(`${norm(item.brand)}|${skuKey}`, item);
-                }
+            if (crossIdbItems.length > 0) {
+              const seenIdb = new Set(idbItems.map((it) => it.id));
+              idbItems = [
+                ...idbItems,
+                ...crossIdbItems.filter((it) => !seenIdb.has(it.id)),
+              ];
+            }
+          }
+
+          let mergedItems = serverItems;
+          if (isArticleQuery && targetArticleNorm.length >= 3) {
+            mergedItems = serverItems.filter((it) => {
+              if (it.inWarehouseNow) return true;
+              const skuN = norm(it.sku);
+              const oemN = norm(it.oem);
+              return (
+                skuN === targetArticleNorm ||
+                oemN === targetArticleNorm ||
+                skuN.includes(targetArticleNorm) ||
+                oemN.includes(targetArticleNorm)
+              );
+            });
+          }
+
+          if (idbItems.length > 0) {
+            const photoBySku = new Map<string, string>();
+            const byKey = new Map<string, PublicProduct>();
+            const warehouseItems: PublicProduct[] = [];
+            const supplierItems: PublicProduct[] = [];
+            for (const item of mergedItems) {
+              const skuKey = norm(item.sku);
+              if (item.image && skuKey && !photoBySku.has(skuKey)) {
+                photoBySku.set(skuKey, item.image);
               }
-              const addedFromIdb: PublicProduct[] = [];
-              for (const local of idbItems) {
-                const skuKey = norm(local.sku);
-                const key = `${norm(local.brand)}|${skuKey}`;
-                const existing = byKey.get(key);
-                if (existing) {
-                  if (
-                    !existing.inWarehouseNow &&
-                    local.price > 0 &&
-                    local.price < existing.price
-                  ) {
-                    const img = local.image || existing.image || photoBySku.get(skuKey);
-                    const updated: PublicProduct = {
-                      ...local,
-                      image: img,
-                      imageUrl: img,
-                    };
-                    const idx = supplierItems.indexOf(existing);
-                    if (idx !== -1) supplierItems[idx] = updated;
-                    byKey.set(key, updated);
-                  }
-                  continue;
-                }
-                const img = local.image || photoBySku.get(skuKey);
-                const withImg: PublicProduct = img ? { ...local, image: img, imageUrl: img } : local;
-                byKey.set(key, withImg);
-                addedFromIdb.push(withImg);
-              }
-              if (addedFromIdb.length > 0 || supplierItems.length > 0) {
-                const combinedSuppliers = [...supplierItems, ...addedFromIdb].sort((a, b) => {
-                  if (a.price !== b.price) return a.price - b.price;
-                  return a.deliveryDaysMin - b.deliveryDaysMin;
-                });
-                mergedItems = [...warehouseItems, ...combinedSuppliers];
+              if (item.inWarehouseNow) {
+                warehouseItems.push(item);
+                byKey.set(`${norm(item.brand)}|${skuKey}`, item);
+              } else {
+                supplierItems.push(item);
+                byKey.set(`${norm(item.brand)}|${skuKey}`, item);
               }
             }
+            const addedFromIdb: PublicProduct[] = [];
+            for (const local of idbItems) {
+              const skuKey = norm(local.sku);
+              const oemKey = norm(local.oem);
+              if (
+                isArticleQuery &&
+                targetArticleNorm.length >= 3 &&
+                skuKey !== targetArticleNorm &&
+                oemKey !== targetArticleNorm &&
+                !skuKey.includes(targetArticleNorm) &&
+                !oemKey.includes(targetArticleNorm)
+              ) {
+                continue;
+              }
+              const key = `${norm(local.brand)}|${skuKey}`;
+              const existing = byKey.get(key);
+              if (existing) {
+                const localFaster =
+                  local.deliveryDaysMin <= 1 && existing.deliveryDaysMin > 1;
+                if (
+                  !existing.inWarehouseNow &&
+                  !localFaster &&
+                  existing.deliveryDaysMin <= 1 &&
+                  local.deliveryDaysMin > 1
+                ) {
+                  continue;
+                }
+                if (
+                  !existing.inWarehouseNow &&
+                  local.price > 0 &&
+                  (localFaster || local.price < existing.price)
+                ) {
+                  const img = local.image || existing.image || photoBySku.get(skuKey);
+                  const updated: PublicProduct = {
+                    ...local,
+                    image: img,
+                    imageUrl: img,
+                  };
+                  const idx = supplierItems.indexOf(existing);
+                  if (idx !== -1) supplierItems[idx] = updated;
+                  byKey.set(key, updated);
+                }
+                continue;
+              }
+              const img = local.image || photoBySku.get(skuKey);
+              const withImg: PublicProduct = img ? { ...local, image: img, imageUrl: img } : local;
+              byKey.set(key, withImg);
+              addedFromIdb.push(withImg);
+            }
+            if (addedFromIdb.length > 0 || supplierItems.length > 0) {
+              const getRank = (item: PublicProduct) => {
+                if (!isArticleQuery || !targetArticleNorm) return 2;
+                if (norm(item.sku) === targetArticleNorm) return 0;
+                if (norm(item.oem) === targetArticleNorm) return 1;
+                return 2;
+              };
+              const combinedSuppliers = [...supplierItems, ...addedFromIdb].sort((a, b) => {
+                if (isArticleQuery && targetArticleNorm) {
+                  const rA = getRank(a);
+                  const rB = getRank(b);
+                  if (rA !== rB) return rA - rB;
+                  if (rA === 0 && a.deliveryDaysMin !== b.deliveryDaysMin) {
+                    return a.deliveryDaysMin - b.deliveryDaysMin;
+                  }
+                }
+                if (a.price !== b.price) return a.price - b.price;
+                return a.deliveryDaysMin - b.deliveryDaysMin;
+              });
+              mergedItems = [...warehouseItems, ...combinedSuppliers];
+            }
+          } else if (isArticleQuery && targetArticleNorm.length >= 3) {
+            const warehouseItems = mergedItems.filter((i) => i.inWarehouseNow);
+            const supplierItems = mergedItems.filter((i) => !i.inWarehouseNow);
+            const getRank = (item: PublicProduct) => {
+              if (norm(item.sku) === targetArticleNorm) return 0;
+              if (norm(item.oem) === targetArticleNorm) return 1;
+              return 2;
+            };
+            supplierItems.sort((a, b) => {
+              const rA = getRank(a);
+              const rB = getRank(b);
+              if (rA !== rB) return rA - rB;
+              if (rA === 0 && a.deliveryDaysMin !== b.deliveryDaysMin) {
+                return a.deliveryDaysMin - b.deliveryDaysMin;
+              }
+              if (a.price !== b.price) return a.price - b.price;
+              return a.deliveryDaysMin - b.deliveryDaysMin;
+            });
+            mergedItems = [...warehouseItems, ...supplierItems];
           }
           setProducts(mergedItems);
         }

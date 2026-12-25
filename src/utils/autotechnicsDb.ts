@@ -106,6 +106,7 @@ function inferCategory(text: string): CategoryId {
 }
 
 function formatDeliveryLabel(minDays: number, maxDays: number): string {
+  if (minDays <= 0 && maxDays <= 1) return 'Доставка: 0–1 день';
   if (minDays <= 1 && maxDays <= 1) return 'Доставка: 1 день';
   if (minDays === maxDays) {
     const word = minDays >= 2 && minDays <= 4 ? 'дні' : 'днів';
@@ -463,6 +464,7 @@ export async function searchAutotechnicsDb(params: {
   query?: string;
   analogueCodes?: string[];
   categoryId?: CategoryId | 'all';
+  strictArticle?: boolean;
 }): Promise<PublicProduct[]> {
   if (!isIndexedDbAvailable()) return [];
   const summary = await getAutotechnicsDbSummary();
@@ -518,8 +520,8 @@ export async function searchAutotechnicsDb(params: {
       });
     }
 
-    // Substring/text fallback when searching by Ukrainian words or category
-    if (matched.size === 0 && (queryWords.length > 0 || categoryId)) {
+    // Substring/text fallback ONLY for non-article Ukrainian name/category queries
+    if (!params.strictArticle && matched.size === 0 && (queryWords.length > 0 || categoryId)) {
       await new Promise<void>((resolve) => {
         const tx = db.transaction(ITEMS_STORE, 'readonly');
         const req = tx.objectStore(ITEMS_STORE).openCursor();

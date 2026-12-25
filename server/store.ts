@@ -2003,22 +2003,23 @@ async function getSupplierPool(params: {
     pool.push(...valid);
   }
 
-  // Cascade OEM analogue matching across suppliers (like STO CRM):
-  // collect ALL unique analogue cleanCodes from Autonova-D (both discovered catalog articles
-  // and expanded client offers) and cross-check the first 20 unique codes in UniqueTrade.
-  // 100% of unique codes are matched against Autotechnics CSV (both server & client IndexedDB).
+  // Cascade OEM analogue matching ONLY for non-article text queries.
+  // For exact OEM article queries (e.g. 06A115561B), skip the 20/60 analogue cascade so
+  // unrelated parts (e.g. Nissan brake pads) never pollute direct article results.
   const analogueCodeSet = new Set<string>();
-  for (const d of discoveredArticles) {
-    const clean = (d.article || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (clean.length >= 3) analogueCodeSet.add(clean);
-  }
-  for (const it of autonovaRes.items) {
-    const cleanSku = (it.sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
+  if (!params.isOemArticle) {
+    for (const d of discoveredArticles) {
+      const clean = (d.article || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (clean.length >= 3) analogueCodeSet.add(clean);
+    }
+    for (const it of autonovaRes.items) {
+      const cleanSku = (it.sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
+    }
   }
   const primaryTok = primaryQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  if (canQueryUtr && analogueCodeSet.size > 0) {
+  if (!params.isOemArticle && canQueryUtr && analogueCodeSet.size > 0) {
     const alreadyCovered = new Set(
       utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
     );
@@ -2179,19 +2180,36 @@ export async function searchCatalog(options: {
   );
   const supplierByKey = new Map<string, InventoryRecord>();
 
+  const targetArticleNorm = prepared.isOemArticle ? normKey(prepared.pureArticle) : '';
+
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
-    const isDirectLiveMatch =
-      Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
-    const matchesDiscoveredArticle =
-      discoveredArticleTokens.size > 0 &&
-      (discoveredArticleTokens.has(normKey(rec.sku)) || discoveredArticleTokens.has(normKey(rec.oem)));
-
-    if (isDirectLiveMatch || matchesDiscoveredArticle) {
+    if (prepared.isOemArticle) {
+      // Strict OEM article search: never let unrelated supplier analogues slip through
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
-    } else if (!matchesFilter(rec)) {
-      continue;
+      const recSkuNorm = normKey(rec.sku);
+      const recOemNorm = normKey(rec.oem);
+      const exactOrContained =
+        targetArticleNorm.length >= 3 &&
+        (recSkuNorm === targetArticleNorm ||
+          recOemNorm === targetArticleNorm ||
+          recSkuNorm.includes(targetArticleNorm) ||
+          recOemNorm.includes(targetArticleNorm));
+      if (!exactOrContained) continue;
+    } else {
+      const isDirectLiveMatch =
+        Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
+      const matchesDiscoveredArticle =
+        discoveredArticleTokens.size > 0 &&
+        (discoveredArticleTokens.has(normKey(rec.sku)) || discoveredArticleTokens.has(normKey(rec.oem)));
+
+      if (isDirectLiveMatch || matchesDiscoveredArticle) {
+        if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
+        if (categoryId && rec.categoryId !== categoryId) continue;
+      } else if (!matchesFilter(rec)) {
+        continue;
+      }
     }
     const oemSkuKey = dedupeKey(rec);
     const brandSkuKey = supplierOfferDedupeKey(rec);
@@ -2199,6 +2217,13 @@ export async function searchCatalog(options: {
 
     const existing = supplierByKey.get(brandSkuKey);
     if (!existing) {
+      supplierByKey.set(brandSkuKey, rec);
+    } else if (
+      rec.deliveryDaysMin < existing.deliveryDaysMin &&
+      rec.deliveryDaysMin <= 1 &&
+      existing.deliveryDaysMin > 1
+    ) {
+      if (!rec.image && existing.image) rec.image = existing.image;
       supplierByKey.set(brandSkuKey, rec);
     } else if (
       rec.wholesalePrice < existing.wholesalePrice ||
@@ -2211,9 +2236,24 @@ export async function searchCatalog(options: {
     }
   }
 
+  const getArticleRank = (rec: InventoryRecord): number => {
+    if (!prepared.isOemArticle || !targetArticleNorm) return 2;
+    if (normKey(rec.sku) === targetArticleNorm) return 0;
+    if (normKey(rec.oem) === targetArticleNorm) return 1;
+    return 2;
+  };
+
   const supplierMatches = Array.from(supplierByKey.values())
     .filter((r) => !usedIds.has(r.id))
     .sort((a, b) => {
+      if (prepared.isOemArticle && targetArticleNorm) {
+        const rankA = getArticleRank(a);
+        const rankB = getArticleRank(b);
+        if (rankA !== rankB) return rankA - rankB;
+        if (rankA === 0 && a.deliveryDaysMin !== b.deliveryDaysMin) {
+          return a.deliveryDaysMin - b.deliveryDaysMin;
+        }
+      }
       const priceA = calculateRetailPrice(a, db.markupPercent);
       const priceB = calculateRetailPrice(b, db.markupPercent);
       if (priceA !== priceB) return priceA - priceB;
@@ -2303,23 +2343,29 @@ export async function searchCatalog(options: {
   }
 
   const allAnalogueCodes = new Set<string>();
-  for (const d of discoveredArticles) {
-    const tok = normKey(d.article);
-    if (tok.length >= 3) allAnalogueCodes.add(tok);
-  }
-  for (const rec of supplierPool) {
-    if (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-')) {
+  if (prepared.isOemArticle) {
+    if (targetArticleNorm.length >= 3) {
+      allAnalogueCodes.add(targetArticleNorm);
+    }
+  } else {
+    for (const d of discoveredArticles) {
+      const tok = normKey(d.article);
+      if (tok.length >= 3) allAnalogueCodes.add(tok);
+    }
+    for (const rec of supplierPool) {
+      if (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-')) {
+        const skuTok = normKey(rec.sku);
+        const oemTok = normKey(rec.oem);
+        if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+        if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
+      }
+    }
+    for (const rec of supplierMatches) {
       const skuTok = normKey(rec.sku);
       const oemTok = normKey(rec.oem);
       if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
       if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
     }
-  }
-  for (const rec of supplierMatches) {
-    const skuTok = normKey(rec.sku);
-    const oemTok = normKey(rec.oem);
-    if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
-    if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
   }
 
   return {
