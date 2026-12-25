@@ -43,6 +43,7 @@ import {
   normalizeVinInput,
   vinInfoToActiveVehicle,
 } from './utils/vinClient';
+import { searchAutotechnicsDb } from './utils/autotechnicsDb';
 
 const DEFAULT_CONFIG: StorefrontConfig = {
   storeName: 'Car Dream Custom',
@@ -609,6 +610,9 @@ export default function App() {
         if (!res.ok) throw new Error('search_failed');
         const data = await res.json();
         const serverItems = (data.items || []) as PublicProduct[];
+        const analogueCodes = Array.isArray(data.analogueCodes)
+          ? (data.analogueCodes as string[])
+          : [];
         if (!trimmedQ && category === 'all' && group === 'all') {
           const cached = loadCachedWarehouseSnapshot();
           const serverTs = serverWarehouseLastSyncRef.current
@@ -620,7 +624,71 @@ export default function App() {
             setProducts(serverItems);
           }
         } else {
-          setProducts(serverItems);
+          let mergedItems = serverItems;
+          if (!isVinSearch && (trimmedQ || category !== 'all')) {
+            const idbItems = await searchAutotechnicsDb({
+              query: trimmedQ,
+              analogueCodes,
+              categoryId: category,
+            }).catch(() => [] as PublicProduct[]);
+            if (idbItems.length > 0) {
+              const norm = (s: string) =>
+                (s || '').toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
+              const photoBySku = new Map<string, string>();
+              const byKey = new Map<string, PublicProduct>();
+              const warehouseItems: PublicProduct[] = [];
+              const supplierItems: PublicProduct[] = [];
+              for (const item of serverItems) {
+                const skuKey = norm(item.sku);
+                if (item.image && skuKey && !photoBySku.has(skuKey)) {
+                  photoBySku.set(skuKey, item.image);
+                }
+                if (item.inWarehouseNow) {
+                  warehouseItems.push(item);
+                  byKey.set(`${norm(item.brand)}|${skuKey}`, item);
+                } else {
+                  supplierItems.push(item);
+                  byKey.set(`${norm(item.brand)}|${skuKey}`, item);
+                }
+              }
+              const addedFromIdb: PublicProduct[] = [];
+              for (const local of idbItems) {
+                const skuKey = norm(local.sku);
+                const key = `${norm(local.brand)}|${skuKey}`;
+                const existing = byKey.get(key);
+                if (existing) {
+                  if (
+                    !existing.inWarehouseNow &&
+                    local.price > 0 &&
+                    local.price < existing.price
+                  ) {
+                    const img = local.image || existing.image || photoBySku.get(skuKey);
+                    const updated: PublicProduct = {
+                      ...local,
+                      image: img,
+                      imageUrl: img,
+                    };
+                    const idx = supplierItems.indexOf(existing);
+                    if (idx !== -1) supplierItems[idx] = updated;
+                    byKey.set(key, updated);
+                  }
+                  continue;
+                }
+                const img = local.image || photoBySku.get(skuKey);
+                const withImg: PublicProduct = img ? { ...local, image: img, imageUrl: img } : local;
+                byKey.set(key, withImg);
+                addedFromIdb.push(withImg);
+              }
+              if (addedFromIdb.length > 0 || supplierItems.length > 0) {
+                const combinedSuppliers = [...supplierItems, ...addedFromIdb].sort((a, b) => {
+                  if (a.price !== b.price) return a.price - b.price;
+                  return a.deliveryDaysMin - b.deliveryDaysMin;
+                });
+                mergedItems = [...warehouseItems, ...combinedSuppliers];
+              }
+            }
+          }
+          setProducts(mergedItems);
         }
         const decoded = (data.vinInfo || null) as VinDecodeResult | null;
         if (isVinSearch) {

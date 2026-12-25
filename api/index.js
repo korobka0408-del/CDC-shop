@@ -1971,6 +1971,10 @@ var AUTONOVA_AUTH = AND_TOKEN_URL;
 var AUTONOVA_BASE = "https://api.autonovad.ua/dev/api/v1";
 var AUTONOVA_API_AUTH_FALLBACK = "https://api.autonovad.ua/dev/api/v1/auth/token";
 var AUTONOVA_KEYCLOAK_CLIENT_ID = "and-gateway-swagger-client";
+var DEFAULT_AUTONOVA_CLIENT_ID = "80761";
+function resolveAutonovaClientId(raw) {
+  return String((raw || "").trim() || DEFAULT_AUTONOVA_CLIENT_ID);
+}
 function isUtrHostname(hostname) {
   const host = hostname.toLowerCase();
   return host === "utr.ua" || host.endsWith(".utr.ua");
@@ -2512,7 +2516,7 @@ async function queryUniqueTradeByArticles(params) {
     if (pure.length < 3 || !key || seen.has(key)) continue;
     seen.add(key);
     uniqueArticles.push(pure);
-    if (uniqueArticles.length >= 8) break;
+    if (uniqueArticles.length >= 20) break;
   }
   if (uniqueArticles.length === 0) return [];
   const { origin, loginUrls, postSearchUrl } = buildUtrEndpoints(
@@ -2539,7 +2543,7 @@ async function queryUniqueTradeByArticles(params) {
     "User-Agent": UTR_USER_AGENT
   };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
+  const timer = setTimeout(() => controller.abort(), 8e3);
   try {
     const res = await fetch(postSearchUrl, {
       method: "POST",
@@ -2572,7 +2576,7 @@ async function queryUniqueTradeByArticles(params) {
   } finally {
     clearTimeout(timer);
   }
-  const fallbackTargets = uniqueArticles.slice(0, 6);
+  const fallbackTargets = uniqueArticles.slice(0, 15);
   const batches = await Promise.all(
     fallbackTargets.map(async (article) => {
       const { getSearchUrls } = buildUtrEndpoints(check.url, article, true);
@@ -3235,8 +3239,53 @@ async function acquireAutonovaTokenDetailed(params) {
     }
   }
   let lastStatus = 0;
-  let lastUrl = AND_TOKEN_URL;
+  let lastUrl = AUTONOVA_API_AUTH_FALLBACK;
   let lastError = "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0443\u0432\u0430\u0442\u0438\u0441\u044F \u0432 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414.";
+  const apiTokenUrl = params.baseUrl ? `${params.baseUrl.replace(/\/+$/, "")}/auth/token` : AUTONOVA_API_AUTH_FALLBACK;
+  const jsonCandidates = Array.from(
+    /* @__PURE__ */ new Set([AUTONOVA_API_AUTH_FALLBACK, apiTokenUrl, params.authUrl])
+  ).filter((u) => u && !u.includes("auth.autonovad.ua"));
+  for (const url of jsonCandidates) {
+    const authCheck = validateExternalUrl(url);
+    if (!authCheck.ok) continue;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15e3);
+    try {
+      const authRes = await fetch(authCheck.url.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: JSON.stringify({
+          username: params.login.trim(),
+          password: params.password
+        }),
+        signal: controller.signal
+      });
+      lastStatus = authRes.status;
+      lastUrl = url;
+      if (authRes.ok) {
+        const authJson = await authRes.json();
+        const token = extractAutonovaToken(authJson);
+        if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS
+          });
+          return { ok: true, token, authStatus: authRes.status, authUrl: url };
+        }
+        lastError = `HTTP ${authRes.status}: \u0432\u0456\u0434\u043F\u043E\u0432\u0456\u0434\u044C auth/token \u043D\u0435 \u043C\u0456\u0441\u0442\u0438\u0442\u044C access_token.`;
+      } else {
+        const errText = await authRes.text().catch(() => "");
+        lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414 (HTTP ${authRes.status})${errText ? `: ${errText.slice(0, 160)}` : ""}`;
+      }
+    } catch (err) {
+      lastError = err instanceof Error && err.name === "AbortError" ? "\u041F\u0435\u0440\u0435\u0432\u0438\u0449\u0435\u043D\u043E \u0447\u0430\u0441 \u043E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414 (15 \u0441)." : "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043C\u0435\u0440\u0435\u0436\u0456 \u043F\u0440\u0438 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u0432 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414.";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const kcCheck = validateExternalUrl(AND_TOKEN_URL);
   if (kcCheck.ok) {
     const controller = new AbortController();
@@ -3280,57 +3329,17 @@ async function acquireAutonovaTokenDetailed(params) {
       clearTimeout(timer);
     }
   }
-  const apiTokenUrl = params.baseUrl ? `${params.baseUrl.replace(/\/+$/, "")}/auth/token` : AUTONOVA_API_AUTH_FALLBACK;
-  const jsonCandidates = Array.from(
-    /* @__PURE__ */ new Set([apiTokenUrl, AUTONOVA_API_AUTH_FALLBACK, params.authUrl])
-  ).filter((u) => !u.includes("auth.autonovad.ua"));
-  for (const url of jsonCandidates) {
-    const authCheck = validateExternalUrl(url);
-    if (!authCheck.ok) continue;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5e3);
-    try {
-      const authRes = await fetch(authCheck.url.toString(), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify({
-          username: params.login.trim(),
-          password: params.password
-        }),
-        signal: controller.signal
-      });
-      if (authRes.ok) {
-        const authJson = await authRes.json();
-        const token = extractAutonovaToken(authJson);
-        if (token) {
-          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
-            token,
-            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS
-          });
-          return { ok: true, token, authStatus: authRes.status, authUrl: url };
-        }
-      } else if (lastStatus === 0) {
-        lastStatus = authRes.status;
-        lastUrl = url;
-        lastError = `\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u0430\u0432\u0442\u043E\u0440\u0438\u0437\u0430\u0446\u0456\u0457 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414 (HTTP ${authRes.status}).`;
-      }
-    } catch {
-    } finally {
-      clearTimeout(timer);
-    }
-  }
   return { ok: false, authStatus: lastStatus, authUrl: lastUrl, error: lastError };
 }
 async function buildAutonovaHeaders(params) {
-  const headers = { Accept: "application/json" };
+  const effectiveClientId = resolveAutonovaClientId(params.clientId);
+  const headers = {
+    Accept: "application/json",
+    clientId: effectiveClientId,
+    "X-Client-Id": effectiveClientId
+  };
   const basic = Buffer.from(`${params.login}:${params.password}`, "utf8").toString("base64");
   headers.Authorization = `Basic ${basic}`;
-  if (params.clientId) {
-    headers["X-Client-Id"] = params.clientId;
-  }
   const tokenRes = await acquireAutonovaTokenDetailed({
     authUrl: params.authUrl,
     baseUrl: params.baseUrl,
@@ -3514,10 +3523,12 @@ async function fetchAutonovaJsonWithStatus(url, headers, timeoutMs = AUTONOVA_TI
   }
 }
 async function fetchAutonovaClientPartOffers(params) {
+  const effectiveClientId = resolveAutonovaClientId(params.clientId);
   const base = `${params.waresApiBase}/clients/${encodeURIComponent(
-    params.clientId
+    effectiveClientId
   )}/parts/${encodeURIComponent(params.partId)}`;
   const strategies = [
+    { label: "resultFilterCategory=3", url: `${base}?resultFilterCategory=3` },
     { label: "\u0431\u0435\u0437 \u0444\u0456\u043B\u044C\u0442\u0440\u0430", url: base },
     { label: "resultFilterCategory=0", url: `${base}?resultFilterCategory=0` },
     { label: "resultFilterCategory=1", url: `${base}?resultFilterCategory=1` }
@@ -3528,7 +3539,7 @@ async function fetchAutonovaClientPartOffers(params) {
   let lastErrorText = "";
   let lastRawPreview = "";
   let fallbackOffer = null;
-  let fallbackLabel = "\u0431\u0435\u0437 \u0444\u0456\u043B\u044C\u0442\u0440\u0430";
+  let fallbackLabel = "resultFilterCategory=3";
   for (const strategy of strategies) {
     const res = await fetchAutonovaJsonWithStatus(strategy.url, params.headers, timeoutMs);
     lastStatus = res.status;
@@ -3651,7 +3662,7 @@ async function fetchAutonovaTextRowsForPhrase(baseUrl, catalogUrl, candidate, he
 async function testAutonovaConnection(params) {
   const cleanLogin = params.login.trim();
   const cleanPassword = params.password;
-  const cleanClientId = params.clientId.trim();
+  const cleanClientId = resolveAutonovaClientId(params.clientId);
   const articleToken = (params.query.trim() || "06A115561B").replace(/\s+/g, "");
   if (!cleanLogin || !cleanPassword) {
     return {
@@ -3689,12 +3700,11 @@ async function testAutonovaConnection(params) {
     };
   }
   const headers = {
+    Authorization: `Bearer ${tokenRes.token}`,
     Accept: "application/json",
-    Authorization: `Bearer ${tokenRes.token}`
+    clientId: String(cleanClientId),
+    "X-Client-Id": String(cleanClientId)
   };
-  if (cleanClientId) {
-    headers["X-Client-Id"] = cleanClientId;
-  }
   const waresApiBase = !baseUrl || baseUrl.toLowerCase().includes("autonovad.ua") ? AND_API_BASE : `${baseUrl.replace(/\/+$/, "")}/wares`;
   const articleSearchUrl = `${waresApiBase}/article/${encodeURIComponent(articleToken)}`;
   const catalogRes = await fetchAutonovaJsonWithStatus(articleSearchUrl, headers, AUTONOVA_TIMEOUT_MS);
@@ -3994,10 +4004,11 @@ async function queryAutonovaApiDetailed(params) {
       const recordsForRow = [];
       let clientDetail = null;
       const info = extractAutonovaShortWareInfo(row);
-      if (params.clientId && info.partId) {
+      const effectiveClientId = resolveAutonovaClientId(params.clientId);
+      if (effectiveClientId && info.partId) {
         let priceRes = await fetchAutonovaClientPartOffers({
           waresApiBase,
-          clientId: params.clientId,
+          clientId: effectiveClientId,
           partId: info.partId,
           headers,
           timeoutMs: AUTONOVA_TIMEOUT_MS,
@@ -4011,13 +4022,13 @@ async function queryAutonovaApiDetailed(params) {
             baseUrl,
             login: params.login,
             password: params.password,
-            clientId: params.clientId,
+            clientId: effectiveClientId,
             bypassCache: true
           });
           headers = freshHeaders;
           priceRes = await fetchAutonovaClientPartOffers({
             waresApiBase,
-            clientId: params.clientId,
+            clientId: effectiveClientId,
             partId: info.partId,
             headers: freshHeaders,
             timeoutMs: AUTONOVA_TIMEOUT_MS,
@@ -4090,7 +4101,7 @@ async function queryAutonovaApiDetailed(params) {
   }
   return {
     items,
-    discoveredArticles: discoveredArticles.slice(0, 20)
+    discoveredArticles: discoveredArticles.slice(0, 100)
   };
 }
 function splitCsvLine(line, delimiter) {
@@ -4116,6 +4127,22 @@ function splitCsvLine(line, delimiter) {
   result.push(current.trim());
   return result;
 }
+function parseAutotechnicsStockCell(raw) {
+  const s = (raw || "").trim();
+  if (!s || s === "-" || s === "0") return 0;
+  const gtMatch = s.match(/^>\s*(\d+)/);
+  if (gtMatch) {
+    const n = Number(gtMatch[1]);
+    return Number.isFinite(n) && n >= 0 ? Math.max(10, n + 1) : 10;
+  }
+  if (s === "+" || s === "++" || s === "+++") return 5;
+  const cleaned = s.replace(/\s+/g, "").replace(",", ".");
+  if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  }
+  return 0;
+}
 function parseAutotechnicsCsv(csvContent) {
   const cleaned = csvContent.replace(/^\uFEFF/, "").trim();
   if (!cleaned) return [];
@@ -4129,10 +4156,101 @@ function parseAutotechnicsCsv(csvContent) {
   };
   const delimiter = counts[";"] >= counts[","] && counts[";"] >= counts["	"] ? ";" : counts["	"] > counts[","] ? "	" : ",";
   const headers = splitCsvLine(headerLine, delimiter).map((h) => h.replace(/^"|"$/g, "").trim());
+  const lowerHeaders = headers.map((h) => h.toLowerCase());
+  const findIdx = (candidates) => {
+    for (const cand of candidates) {
+      const exact = lowerHeaders.indexOf(cand);
+      if (exact !== -1) return exact;
+    }
+    for (const cand of candidates) {
+      const partial = lowerHeaders.findIndex((h) => h.includes(cand));
+      if (partial !== -1) return partial;
+    }
+    return -1;
+  };
+  const brandIdx = findIdx(["brand", "\u0431\u0440\u0435\u043D\u0434", "\u0432\u0438\u0440\u043E\u0431\u043D\u0438\u043A", "manufacturer", "make"]);
+  const itemNoIdx = findIdx(["itemno", "item_no", "sku", "\u0430\u0440\u0442\u0438\u043A\u0443\u043B", "article", "partnumber", "part_number"]);
+  const catItemNoIdx = findIdx(["catitemno", "cat_item_no", "oem", "\u043E\u0435\u043C", "original", "\u043E\u0440\u0438\u0433\u0456\u043D\u0430\u043B", "code", "\u043A\u043E\u0434"]);
+  const nameIdx = findIdx(["name", "title", "\u043D\u0430\u0437\u0432\u0430", "\u043D\u0430\u0439\u043C\u0435\u043D\u0443\u0432\u0430\u043D\u043D\u044F", "\u043E\u043F\u0438\u0441", "description"]);
+  const priceIdx = findIdx(["price", "wholesale", "\u043E\u043F\u0442", "\u0437\u0430\u043A\u0443\u043F\u043A\u0430", "cost", "\u0446\u0456\u043D\u0430", "\u0446\u0435\u043D\u0430", "retailprice"]);
+  const daysIdx = findIdx(["days", "delivery", "\u0442\u0435\u0440\u043C\u0456\u043D", "\u0441\u0442\u0440\u043E\u043A", "\u0434\u043D\u0456\u0432", "leadtime"]);
+  const catIdx = findIdx(["category", "\u043A\u0430\u0442\u0435\u0433\u043E\u0440\u0456\u044F", "\u0433\u0440\u0443\u043F\u0430", "group"]);
+  const reservedIdxs = new Set(
+    [brandIdx, itemNoIdx, catItemNoIdx, nameIdx, priceIdx, daysIdx, catIdx].filter((i) => i >= 0)
+  );
+  const warehouseKeywordRe = /stock|qty|quantity|залиш|остат|наявн|налич|кільк|колич|склад|київ|киев|львів|львов|одес|харків|харьков|дніпр|днепр|запор|вінниц|винниц|полтав|херсон|черкас|чернів|івано|рівн|ровн|луцьк|терноп|ужгор|микола|никола|сум|житом|кропив|крив/i;
+  const stockColIdxs = [];
+  for (let i = 0; i < headers.length; i += 1) {
+    if (reservedIdxs.has(i)) continue;
+    const h = headers[i];
+    if (warehouseKeywordRe.test(h)) {
+      stockColIdxs.push(i);
+      continue;
+    }
+    let stockHits = 0;
+    const sampleCount = Math.min(lines.length - 1, 25);
+    for (let r = 1; r <= sampleCount; r += 1) {
+      const sampleCols = splitCsvLine(lines[r], delimiter);
+      const cell = (sampleCols[i] ?? "").replace(/^"|"$/g, "").trim();
+      if (/^(?:>\s*\d+|\d{1,5}|\+{1,3})$/.test(cell)) stockHits += 1;
+    }
+    if (sampleCount > 0 && stockHits >= Math.max(1, Math.floor(sampleCount * 0.4))) {
+      stockColIdxs.push(i);
+    }
+  }
   const records = [];
+  const hasAutotechnicsLayout = (itemNoIdx !== -1 || catItemNoIdx !== -1) && priceIdx !== -1;
   for (let i = 1; i < lines.length; i += 1) {
-    const cols = splitCsvLine(lines[i], delimiter);
+    const cols = splitCsvLine(lines[i], delimiter).map((c) => c.replace(/^"|"$/g, "").trim());
     if (cols.length < 2) continue;
+    if (hasAutotechnicsLayout) {
+      const brand = (brandIdx >= 0 ? cols[brandIdx] : "") || "OEM";
+      const itemNo = itemNoIdx >= 0 ? cols[itemNoIdx] : "";
+      const catItemNo = catItemNoIdx >= 0 ? cols[catItemNoIdx] : "";
+      const rawSku = itemNo || catItemNo;
+      const rawOem = catItemNo || itemNo;
+      const title = (nameIdx >= 0 ? cols[nameIdx] : "") || `${brand} ${rawSku}`;
+      const price = priceIdx >= 0 ? toNumber(cols[priceIdx]) : 0;
+      let totalStock = 0;
+      const activeWarehouses = [];
+      for (const sIdx of stockColIdxs) {
+        const val = parseAutotechnicsStockCell(cols[sIdx] ?? "");
+        if (val > 0) {
+          totalStock += val;
+          if (headers[sIdx] && activeWarehouses.length < 4) activeWarehouses.push(headers[sIdx]);
+        }
+      }
+      if (rawSku && price > 0 && totalStock > 0) {
+        const cleanSku = rawSku.toUpperCase().replace(/\s+/g, "");
+        const cleanOem = (rawOem || rawSku).toUpperCase().replace(/\s+/g, "");
+        const daysRaw = daysIdx >= 0 ? toNumber(cols[daysIdx]) : 0;
+        const minDays = daysRaw > 0 ? Math.max(1, Math.round(daysRaw)) : 2;
+        const maxDays = daysRaw > 0 ? Math.max(minDays, Math.round(daysRaw)) : 4;
+        const catStr = catIdx >= 0 ? cols[catIdx] : "";
+        records.push({
+          id: `autotechnics-${brand}-${cleanSku}-${i - 1}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-"),
+          sku: cleanSku,
+          oem: cleanOem,
+          brand,
+          title,
+          categoryId: inferCategory(`${catStr} ${title}`),
+          wholesalePrice: Math.round(price),
+          stock: totalStock,
+          deliveryDaysMin: minDays,
+          deliveryDaysMax: maxDays,
+          source: "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441",
+          compatibility: ["\u0423\u0442\u043E\u0447\u043D\u044E\u0439\u0442\u0435 \u0441\u0443\u043C\u0456\u0441\u043D\u0456\u0441\u0442\u044C \u0437\u0430 VIN"],
+          description: `${title} \u0432\u0438\u0440\u043E\u0431\u043D\u0438\u0446\u0442\u0432\u0430 ${brand}. \u0410\u0440\u0442\u0438\u043A\u0443\u043B ${cleanSku}.`,
+          specs: {
+            \u0410\u0440\u0442\u0438\u043A\u0443\u043B: cleanSku,
+            OEM: cleanOem,
+            \u0412\u0438\u0440\u043E\u0431\u043D\u0438\u043A: brand,
+            ...activeWarehouses.length > 0 ? { \u0421\u043A\u043B\u0430\u0434\u0438: activeWarehouses.join(", ") } : {}
+          }
+        });
+        continue;
+      }
+    }
     const row = {};
     headers.forEach((h, idx) => {
       row[h] = cols[idx] ?? "";
@@ -5974,14 +6092,39 @@ async function getSupplierPool(params) {
     cacheLiveSupplierRecords(valid);
     pool.push(...valid);
   }
-  if (!params.isOemArticle && canQueryUtr && discoveredArticles.length > 0) {
+  const analogueCodeSet = /* @__PURE__ */ new Set();
+  for (const d of discoveredArticles) {
+    const clean = (d.article || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (clean.length >= 3) analogueCodeSet.add(clean);
+  }
+  for (const it of autonovaRes.items) {
+    const cleanSku = (it.sku || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
+  }
+  const primaryTok = primaryQuery.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (canQueryUtr && analogueCodeSet.size > 0) {
     const alreadyCovered = new Set(
       utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
     );
-    const missingArticles = discoveredArticles.map((d) => d.article).filter((art) => {
-      const tok = normalizeSearchToken(art);
-      return tok.length >= 3 && !alreadyCovered.has(tok);
-    });
+    const missingArticles = [];
+    for (const d of discoveredArticles) {
+      const tok = normalizeSearchToken(d.article);
+      if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
+        alreadyCovered.add(tok);
+        missingArticles.push(d.article);
+      }
+      if (missingArticles.length >= 20) break;
+    }
+    if (missingArticles.length < 20) {
+      for (const it of autonovaRes.items) {
+        const tok = normalizeSearchToken(it.sku);
+        if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
+          alreadyCovered.add(tok);
+          missingArticles.push(it.sku);
+        }
+        if (missingArticles.length >= 20) break;
+      }
+    }
     if (missingArticles.length > 0) {
       const crossUtrItems = await queryUniqueTradeByArticles({
         apiUrl: db.uniqueTradeApiUrl || UTR_BASE,
@@ -6165,12 +6308,24 @@ async function searchCatalog(options) {
       }
     }
   }
+  const allAnalogueCodes = /* @__PURE__ */ new Set();
+  for (const d of discoveredArticles) {
+    const tok = normKey(d.article);
+    if (tok.length >= 3) allAnalogueCodes.add(tok);
+  }
+  for (const rec of supplierMatches) {
+    const skuTok = normKey(rec.sku);
+    const oemTok = normKey(rec.oem);
+    if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+    if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
+  }
   return {
     items: [
       ...warehouseMatches.map((r) => toPublicProduct(r, db.markupPercent)),
       ...supplierMatches.map((r) => toPublicProduct(r, db.markupPercent))
     ],
-    vinInfo
+    vinInfo,
+    analogueCodes: Array.from(allAnalogueCodes)
   };
 }
 async function findAuthoritativeRecordById(productId) {

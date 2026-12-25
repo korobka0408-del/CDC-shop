@@ -26,6 +26,13 @@ import {
 } from '../types';
 import { AdminWarehousePhotos } from './AdminWarehousePhotos';
 import { compressImageFile } from '../utils/imageCompress';
+import {
+  clearAutotechnicsDb,
+  getAutotechnicsDbSummary,
+  saveAutotechnicsCsvFileToDb,
+  updateAutotechnicsDbMarkup,
+  type AutotechnicsDbSummary,
+} from '../utils/autotechnicsDb';
 
 interface AdminViewProps {
   productPhotos: Record<string, string>;
@@ -125,6 +132,7 @@ export function AdminView({
   const [telegramTestResult, setTelegramTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
   const [uploadingCsv, setUploadingCsv] = useState(false);
+  const [autotechnicsIdb, setAutotechnicsIdb] = useState<AutotechnicsDbSummary | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const logoClearedRef = useRef(false);
@@ -266,6 +274,9 @@ export function AdminView({
         };
       });
       setMarkupPercent(String(s.markupPercent));
+      if (Number.isFinite(s.markupPercent) && s.markupPercent >= 0) {
+        void updateAutotechnicsDbMarkup(s.markupPercent);
+      }
       setShopMarkupPercent(String(s.shopMarkupPercent ?? 0));
       setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
       const serverWarehouseUrl = (s.warehouseScriptUrl || '').trim();
@@ -867,39 +878,54 @@ export function AdminView({
     }
   };
 
+  useEffect(() => {
+    void getAutotechnicsDbSummary().then((summary) => {
+      setAutotechnicsIdb(summary);
+    });
+  }, []);
+
   const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !token) return;
     setFeedback(null);
-    if (file.size > 5 * 1024 * 1024) {
-      setFeedback({ type: 'err', text: 'Файл перевищує обмеження 5 МБ.' });
-      e.target.value = '';
-      return;
-    }
     setUploadingCsv(true);
     try {
-      const csvContent = await file.text();
-      const res = await fetch('/api/admin/upload-csv', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ csvContent, filename: file.name }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: data.error || 'Не вдалося імпортувати CSV-прайс.' });
-        return;
+      const currentMarkup = settings?.markupPercent ?? (Number(markupPercent) || 25);
+      const { summary, decodedText } = await saveAutotechnicsCsvFileToDb(file, currentMarkup);
+      setAutotechnicsIdb(summary);
+
+      const encLabel = summary.encoding === 'windows-1251' ? 'Windows-1251' : 'UTF-8';
+      const whNote =
+        summary.warehouses.length > 0
+          ? `, складів: ${summary.warehouses.length}`
+          : '';
+
+      let serverCount: number | null = null;
+      if (file.size <= 5 * 1024 * 1024) {
+        const res = await fetch('/api/admin/upload-csv', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ csvContent: decodedText, filename: file.name }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.settings) {
+          hydrateSettings(data.settings as AdminSettingsResponse);
+          serverCount = typeof data.importedCount === 'number' ? data.importedCount : null;
+        }
       }
-      hydrateSettings(data.settings as AdminSettingsResponse);
+
       onCatalogMutated();
       setFeedback({
         type: 'ok',
-        text: `Імпортовано ${data.importedCount} активних позицій із файлу ${file.name}.`,
+        text: `Збережено ${summary.count} позицій у IndexedDB (${file.name}, кодування ${encLabel}${whNote})${
+          serverCount !== null ? ` та синхронізовано ${serverCount} на сервер.` : '.'
+        }`,
       });
     } catch {
-      setFeedback({ type: 'err', text: 'Помилка читання CSV-файлу.' });
+      setFeedback({ type: 'err', text: 'Помилка читання або збереження CSV-файлу в IndexedDB.' });
     } finally {
       setUploadingCsv(false);
       e.target.value = '';
@@ -908,16 +934,18 @@ export function AdminView({
 
   const handleClearCsv = async () => {
     if (!token) return;
+    await clearAutotechnicsDb();
+    setAutotechnicsIdb(null);
     const res = await fetch('/api/admin/upload-csv', {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (res.ok && data.settings) {
       hydrateSettings(data.settings as AdminSettingsResponse);
-      onCatalogMutated();
-      setFeedback({ type: 'ok', text: 'CSV-прайс Автотехнікс очищено.' });
     }
+    onCatalogMutated();
+    setFeedback({ type: 'ok', text: 'CSV-прайс Автотехнікс очищено (сервер та IndexedDB).' });
   };
 
   const handleDownloadTemplate = async () => {
@@ -1548,13 +1576,15 @@ export function AdminView({
               </div>
             )}
 
-            {/* Instant Autotechnics CSV Upload */}
+            {/* Instant Autotechnics CSV Upload (IndexedDB v3 + Windows-1251/UTF-8 auto-decode) */}
             <div className="bg-white border border-[#BBF7D0] rounded-xl p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-[#111827]">CSV-прайс Автотехнікс</h3>
                   <p className="text-xs text-[#5B6472] mt-0.5">
-                    Розділювачі <span className="font-mono">;</span>, <span className="font-mono">,</span> або tab (UTF-8). Імпорт та очищення зберігаються одразу.
+                    Розділювачі <span className="font-mono">;</span>, <span className="font-mono">,</span> або tab. Автовизначення{' '}
+                    <span className="font-semibold">Windows-1251 / UTF-8</span>, колонки{' '}
+                    <span className="font-mono">Brand, ItemNo, CatItemNo, Name, Price</span> і залишки (<span className="font-mono">&gt;9</span> та цифри). Зберігається у IndexedDB (<span className="font-mono">cdc_shop_autotechnics_db</span>).
                   </p>
                 </div>
                 <button
@@ -1579,19 +1609,34 @@ export function AdminView({
                     disabled={uploadingCsv}
                   />
                 </label>
-                <div className="text-xs text-[#4B5563] flex-1">
+                <div className="text-xs text-[#4B5563] flex-1 space-y-0.5">
+                  {autotechnicsIdb && autotechnicsIdb.count > 0 ? (
+                    <p>
+                      IndexedDB:{' '}
+                      <span className="font-semibold text-[#111827]">{autotechnicsIdb.count}</span>{' '}
+                      позицій
+                      {autotechnicsIdb.filename ? ` (${autotechnicsIdb.filename})` : ''} ·{' '}
+                      <span className="font-medium text-[#166534]">
+                        {autotechnicsIdb.encoding === 'windows-1251' ? 'Windows-1251' : 'UTF-8'}
+                      </span>
+                      {autotechnicsIdb.warehouses.length > 0
+                        ? ` · складів: ${autotechnicsIdb.warehouses.length}`
+                        : ''}
+                    </p>
+                  ) : null}
                   {settings?.autotechnicsCsvCount ? (
                     <p>
-                      Завантажено:{' '}
+                      Сервер:{' '}
                       <span className="font-semibold text-[#111827]">{settings.autotechnicsCsvCount}</span>{' '}
                       позицій
                       {settings.autotechnicsCsvFilename ? ` (${settings.autotechnicsCsvFilename})` : ''}
                     </p>
-                  ) : (
+                  ) : !autotechnicsIdb?.count ? (
                     <p>CSV-прайс ще не завантажено.</p>
-                  )}
+                  ) : null}
                 </div>
-                {settings && settings.autotechnicsCsvCount > 0 && (
+                {((settings && settings.autotechnicsCsvCount > 0) ||
+                  (autotechnicsIdb && autotechnicsIdb.count > 0)) && (
                   <button
                     type="button"
                     onClick={handleClearCsv}

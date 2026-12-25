@@ -1992,19 +1992,44 @@ async function getSupplierPool(params: {
     pool.push(...valid);
   }
 
-  // For Ukrainian text queries, immediately cross-check all wareNumbers discovered via
-  // Autonova-D ShortWare search against UniqueTrade so shoppers get live prices & stock
-  // even when UniqueTrade's own text search doesn't understand Ukrainian phrases.
-  if (!params.isOemArticle && canQueryUtr && discoveredArticles.length > 0) {
+  // Cascade OEM analogue matching across suppliers (like STO CRM):
+  // collect ALL unique analogue cleanCodes from Autonova-D (both discovered catalog articles
+  // and expanded client offers) and cross-check the first 20 unique codes in UniqueTrade.
+  // 100% of unique codes are matched against Autotechnics CSV (both server & client IndexedDB).
+  const analogueCodeSet = new Set<string>();
+  for (const d of discoveredArticles) {
+    const clean = (d.article || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean.length >= 3) analogueCodeSet.add(clean);
+  }
+  for (const it of autonovaRes.items) {
+    const cleanSku = (it.sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
+  }
+  const primaryTok = primaryQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (canQueryUtr && analogueCodeSet.size > 0) {
     const alreadyCovered = new Set(
       utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
     );
-    const missingArticles = discoveredArticles
-      .map((d) => d.article)
-      .filter((art) => {
-        const tok = normalizeSearchToken(art);
-        return tok.length >= 3 && !alreadyCovered.has(tok);
-      });
+    const missingArticles: string[] = [];
+    for (const d of discoveredArticles) {
+      const tok = normalizeSearchToken(d.article);
+      if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
+        alreadyCovered.add(tok);
+        missingArticles.push(d.article);
+      }
+      if (missingArticles.length >= 20) break;
+    }
+    if (missingArticles.length < 20) {
+      for (const it of autonovaRes.items) {
+        const tok = normalizeSearchToken(it.sku);
+        if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
+          alreadyCovered.add(tok);
+          missingArticles.push(it.sku);
+        }
+        if (missingArticles.length >= 20) break;
+      }
+    }
 
     if (missingArticles.length > 0) {
       const crossUtrItems = await queryUniqueTradeByArticles({
@@ -2047,6 +2072,7 @@ export async function searchCatalog(options: {
 }): Promise<{
   items: PublicProduct[];
   vinInfo: ReturnType<typeof decodeVin> | null;
+  analogueCodes?: string[];
 }> {
   const db = getDb();
   const query = (options.query || '').trim();
@@ -2265,12 +2291,25 @@ export async function searchCatalog(options: {
     }
   }
 
+  const allAnalogueCodes = new Set<string>();
+  for (const d of discoveredArticles) {
+    const tok = normKey(d.article);
+    if (tok.length >= 3) allAnalogueCodes.add(tok);
+  }
+  for (const rec of supplierMatches) {
+    const skuTok = normKey(rec.sku);
+    const oemTok = normKey(rec.oem);
+    if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+    if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
+  }
+
   return {
     items: [
       ...warehouseMatches.map((r) => toPublicProduct(r, db.markupPercent)),
       ...supplierMatches.map((r) => toPublicProduct(r, db.markupPercent)),
     ],
     vinInfo,
+    analogueCodes: Array.from(allAnalogueCodes),
   };
 }
 
