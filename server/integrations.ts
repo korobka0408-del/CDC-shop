@@ -20,6 +20,14 @@ export interface InventoryRecord {
   discountPercent?: number;
   /** Promotional discount title from STO warehouse */
   discountTitle?: string;
+  /** Raw STO base price before shop-level markup/discount adjustment */
+  stoBasePrice?: number;
+  /** Raw STO sale price before shop-level markup/discount adjustment */
+  stoSalePrice?: number;
+  /** Raw STO discount percent before shop-level markup/discount adjustment */
+  stoDiscountPercent?: number;
+  /** Raw STO discount title before shop-level markup/discount adjustment */
+  stoDiscountName?: string;
   stock: number;
   deliveryDaysMin: number;
   deliveryDaysMax: number;
@@ -615,6 +623,10 @@ function mapWarehouseItem(item: Record<string, unknown>, idx: number): Inventory
     baseSalePrice: pricing.baseSalePrice,
     discountPercent: pricing.discountPercent,
     discountTitle: pricing.discountTitle,
+    stoBasePrice: pricing.stoBasePrice,
+    stoSalePrice: pricing.stoSalePrice,
+    stoDiscountPercent: pricing.stoDiscountPercent,
+    stoDiscountName: pricing.stoDiscountName,
     stock,
     deliveryDaysMin: 0,
     deliveryDaysMax: 0,
@@ -883,6 +895,9 @@ export interface SheetStoreData {
   warehouseLastSync?: string;
   adminAccounts: SheetAdminAccountRow[];
   markupPercent?: number;
+  shopMarkupPercent?: number;
+  shopCustomDiscountPercent?: number;
+  shopCustomDiscountName?: string;
   googleOAuthClientId?: string;
   uniqueTradeApiUrl?: string;
   uniqueTradeLogin?: string;
@@ -989,6 +1004,36 @@ export async function fetchStoreSheetData(
     const markupPercent =
       markupNum !== undefined && Number.isFinite(markupNum) && markupNum >= 0 && markupNum <= 500
         ? Math.round(markupNum * 10) / 10
+        : undefined;
+
+    const parseOptionalNum = (val: unknown): number | undefined => {
+      if (typeof val === 'number' && Number.isFinite(val)) return val;
+      if (typeof val === 'string' && val.trim() !== '') {
+        const parsed = Number(val.replace(',', '.'));
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return undefined;
+    };
+
+    const rawShopMarkup = parseOptionalNum(settingsObj.shopMarkupPercent ?? obj.shopMarkupPercent);
+    const shopMarkupPercent =
+      rawShopMarkup !== undefined && rawShopMarkup >= -90 && rawShopMarkup <= 500
+        ? Math.round(rawShopMarkup * 10) / 10
+        : undefined;
+
+    const rawShopCustomDiscount = parseOptionalNum(
+      settingsObj.shopCustomDiscountPercent ?? obj.shopCustomDiscountPercent
+    );
+    const shopCustomDiscountPercent =
+      rawShopCustomDiscount !== undefined && rawShopCustomDiscount >= 0 && rawShopCustomDiscount < 100
+        ? Math.round(rawShopCustomDiscount * 10) / 10
+        : undefined;
+
+    const rawShopCustomDiscountName =
+      settingsObj.shopCustomDiscountName ?? obj.shopCustomDiscountName;
+    const shopCustomDiscountName =
+      typeof rawShopCustomDiscountName === 'string'
+        ? rawShopCustomDiscountName.trim().slice(0, 80)
         : undefined;
 
     const rawClientId = settingsObj.googleOAuthClientId ?? obj.googleOAuthClientId;
@@ -1143,6 +1188,9 @@ export async function fetchStoreSheetData(
         warehouseLastSync,
         adminAccounts,
         markupPercent,
+        shopMarkupPercent,
+        shopCustomDiscountPercent,
+        shopCustomDiscountName,
         googleOAuthClientId,
         uniqueTradeApiUrl,
         uniqueTradeLogin,

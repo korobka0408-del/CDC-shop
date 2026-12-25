@@ -303,6 +303,9 @@ export type UniqueTradeMode = 'demo' | 'live';
 
 export interface AdminSettingsResponse {
   markupPercent: number;
+  shopMarkupPercent: number;
+  shopCustomDiscountPercent: number;
+  shopCustomDiscountName: string;
   storeSheetScriptUrl: string;
   storeSheetLastPush: string | null;
   warehouseScriptUrl: string;

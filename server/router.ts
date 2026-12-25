@@ -509,6 +509,28 @@ export function createApiRouter() {
       db.markupPercent = Math.round(m * 10) / 10;
     }
 
+    if (body.shopMarkupPercent !== undefined) {
+      const sm = Number(body.shopMarkupPercent);
+      if (!Number.isFinite(sm) || sm < -90 || sm > 500) {
+        res.status(400).json({ error: 'Корекція цін магазину має бути числом від -90% до +500%.' });
+        return;
+      }
+      db.shopMarkupPercent = Math.round(sm * 10) / 10;
+    }
+
+    if (body.shopCustomDiscountPercent !== undefined) {
+      const cd = Number(body.shopCustomDiscountPercent);
+      if (!Number.isFinite(cd) || cd < 0 || cd >= 100) {
+        res.status(400).json({ error: 'Власна акційна знижка магазину має бути від 0% до 99%.' });
+        return;
+      }
+      db.shopCustomDiscountPercent = Math.round(cd * 10) / 10;
+    }
+
+    if (typeof body.shopCustomDiscountName === 'string') {
+      db.shopCustomDiscountName = body.shopCustomDiscountName.trim().slice(0, 80);
+    }
+
     if (typeof body.storeSheetScriptUrl === 'string') {
       const trimmed = body.storeSheetScriptUrl.trim();
       if (trimmed) {
@@ -672,6 +694,9 @@ export function createApiRouter() {
             email: db.storefront.email,
             workHours: db.storefront.workHours,
             markupPercent: db.markupPercent,
+            shopMarkupPercent: db.shopMarkupPercent,
+            shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+            shopCustomDiscountName: db.shopCustomDiscountName,
             googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
             telegramChatId: (db.telegramChatId || '').trim(),
             productPhotos: getSheetSafeProductPhotos(),
@@ -685,7 +710,12 @@ export function createApiRouter() {
       }
     }
 
-    res.json({ settings: getAdminSettingsResponse(req.admin!.id), sheetSynced });
+    res.json({
+      settings: getAdminSettingsResponse(req.admin!.id),
+      sheetSynced,
+      publicWarehouseItems: getPublicWarehouseProducts(),
+      warehouseItems: getAdminWarehouseItems(),
+    });
   });
 
   // Admin diagnostic test for UniqueTrade (UTR) search using VKM31271

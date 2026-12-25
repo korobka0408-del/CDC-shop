@@ -11,6 +11,7 @@ import {
   Trash2,
   Upload,
   UserCog,
+  Zap,
 } from 'lucide-react';
 import {
   DELIVERY_METHOD_LABELS,
@@ -77,6 +78,9 @@ export function AdminView({
 
   // Settings draft state
   const [markupPercent, setMarkupPercent] = useState('0');
+  const [shopMarkupPercent, setShopMarkupPercent] = useState('0');
+  const [shopCustomDiscountPercent, setShopCustomDiscountPercent] = useState('0');
+  const [shopCustomDiscountName, setShopCustomDiscountName] = useState('');
   const [storeSheetScriptUrl, setStoreSheetScriptUrl] = useState('');
   const [warehouseScriptUrl, setWarehouseScriptUrl] = useState('');
   const [uniqueTradeApiUrl, setUniqueTradeApiUrl] = useState('');
@@ -257,6 +261,9 @@ export function AdminView({
         };
       });
       setMarkupPercent(String(s.markupPercent));
+      setShopMarkupPercent(String(s.shopMarkupPercent ?? 0));
+      setShopCustomDiscountPercent(String(s.shopCustomDiscountPercent ?? 0));
+      setShopCustomDiscountName(s.shopCustomDiscountName || '');
       setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
       const serverWarehouseUrl = (s.warehouseScriptUrl || '').trim();
       setWarehouseScriptUrl(serverWarehouseUrl);
@@ -472,6 +479,9 @@ export function AdminView({
         },
         body: JSON.stringify({
           markupPercent: Number(markupPercent),
+          shopMarkupPercent: Number(shopMarkupPercent),
+          shopCustomDiscountPercent: Number(shopCustomDiscountPercent),
+          shopCustomDiscountName: shopCustomDiscountName.trim(),
           storeSheetScriptUrl,
           warehouseScriptUrl,
           uniqueTradeApiUrl,
@@ -519,6 +529,17 @@ export function AdminView({
       }
       const nextClientId = (googleOAuthClientId.trim() || nextSettings.googleOAuthClientId || '').trim();
       const preservedWarehouse = pickFreshestWarehouseMeta(settings, nextSettings);
+      // Update cached warehouse prices immediately without touching sync timestamp
+      try {
+        if (Array.isArray(data.publicWarehouseItems) && data.publicWarehouseItems.length > 0) {
+          localStorage.setItem(WAREHOUSE_ITEMS_KEY, JSON.stringify(data.publicWarehouseItems));
+        }
+        if (Array.isArray(data.warehouseItems) && data.warehouseItems.length > 0) {
+          localStorage.setItem(WAREHOUSE_ITEMS_ADMIN_KEY, JSON.stringify(data.warehouseItems));
+        }
+      } catch {
+        // Ignore storage quota errors
+      }
       hydrateSettings({
         ...nextSettings,
         warehouseItemCount: preservedWarehouse.warehouseItemCount,
@@ -530,6 +551,7 @@ export function AdminView({
       onGoogleOAuthClientIdUpdated(nextClientId);
       onStorefrontUpdated(effectiveStorefront);
       logoClearedRef.current = false;
+      setPhotosRefreshSignal((n) => n + 1);
       onCatalogMutated();
       setFeedback({
         type: 'ok',
@@ -1025,6 +1047,24 @@ export function AdminView({
     (o) => o.status === 'awaiting_payment' || o.status === 'new'
   ).length;
   const previewMarkup = Number.isFinite(Number(markupPercent)) ? Math.max(0, Number(markupPercent)) : 0;
+  const previewShopMarkup = Number.isFinite(Number(shopMarkupPercent))
+    ? Math.max(-90, Math.min(500, Number(shopMarkupPercent)))
+    : 0;
+  const previewCustomDiscountPct = Number.isFinite(Number(shopCustomDiscountPercent))
+    ? Math.max(0, Math.min(99, Number(shopCustomDiscountPercent)))
+    : 0;
+  const exampleStoBasePrice = 2442;
+  const exampleStoDiscountPct = 20;
+  const exampleStoDiscountName = 'Різдвяна знижка';
+  const exampleAdjustedBase = Math.round(exampleStoBasePrice * (1 + previewShopMarkup / 100) * 100) / 100;
+  const exampleActiveDiscountPct =
+    previewCustomDiscountPct > 0 ? previewCustomDiscountPct : exampleStoDiscountPct;
+  const exampleActiveDiscountName =
+    previewCustomDiscountPct > 0
+      ? shopCustomDiscountName.trim() || exampleStoDiscountName
+      : exampleStoDiscountName;
+  const exampleFinalPrice =
+    Math.round(exampleAdjustedBase * (1 - exampleActiveDiscountPct / 100) * 100) / 100;
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -1340,79 +1380,220 @@ export function AdminView({
         </div>
       ) : (
         <div className="mt-6 space-y-6">
-          <form onSubmit={handleSaveSettings} className="space-y-6">
-            {/* Store Google Sheet & STO Warehouse Google Sheet */}
+          {/* SECTOR A: Instant Actions (Auto-saved immediately) */}
+          <div className="border-2 border-[#86EFAC] bg-[#F0FDF4]/60 rounded-2xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#BBF7D0]">
+              <div>
+                <h2 className="text-lg font-bold text-[#14532D]">
+                  Сектор А — Миттєві дії та синхронізація
+                </h2>
+                <p className="text-xs text-[#166534] mt-0.5">
+                  Кнопки у цьому блоці виконуються та зберігають результат одразу — натискати нижню кнопку збереження не потрібно.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#15803D] bg-[#DCFCE7] border border-[#86EFAC] rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center">
+                <Zap className="w-3.5 h-3.5" />
+                <span>Зберігається автоматично одразу після дії</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Instant Warehouse Sync */}
+              <div className="bg-white border border-[#BBF7D0] rounded-xl p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-[#111827]">Склад СТО</h3>
+                  <p className="text-xs text-[#475569] tabular-nums">
+                    {settings ? (
+                      <>
+                        Позицій у базі:{' '}
+                        <span className="font-bold text-[#111827]">{settings.warehouseItemCount}</span>
+                        {settings.warehouseLastSync
+                          ? ` · Оновлено ${new Date(settings.warehouseLastSync).toLocaleString('uk-UA')}`
+                          : ''}
+                      </>
+                    ) : (
+                      'Синхронізація товарів та акцій зі Складу СТО'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncWarehouse}
+                  disabled={syncingWarehouse}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:opacity-60 rounded-lg whitespace-nowrap cursor-pointer min-h-[42px]"
+                >
+                  <RefreshCw className={`w-4 h-4 ${syncingWarehouse ? 'animate-spin' : ''}`} />
+                  <span>{syncingWarehouse ? 'Синхронізація...' : 'Синхронізувати склад'}</span>
+                </button>
+              </div>
+
+              {/* Instant Store Sheet Test */}
+              <div className="bg-white border border-[#BBF7D0] rounded-xl p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-[#111827]">Google Таблиця магазину</h3>
+                  <p className="text-xs text-[#475569] tabular-nums">
+                    {settings?.storeSheetLastPush
+                      ? `Остання відправка: ${new Date(settings.storeSheetLastPush).toLocaleString('uk-UA')}`
+                      : 'Тестова перевірка звʼязку з таблицею магазину'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleTestStoreSheet}
+                  disabled={testingSheet}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] border border-[#CBD5E1] disabled:opacity-60 rounded-lg whitespace-nowrap cursor-pointer min-h-[42px]"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{testingSheet ? 'Перевірка...' : 'Перевірити звʼязок'}</span>
+                </button>
+              </div>
+
+              {/* Instant Telegram Test */}
+              <div className="bg-white border border-[#BBF7D0] rounded-xl p-4 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-[#111827]">Telegram-сповіщення</h3>
+                  <p className="text-xs text-[#475569]">
+                    Надіслати тестове повідомлення, використовуючи вказані нижче або збережені токен та Chat ID.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={testingTelegram}
+                  onClick={handleTestTelegram}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#1E3A8A] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#93C5FD] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>
+                    {testingTelegram
+                      ? 'Надсилаємо тест...'
+                      : 'Надіслати тестове повідомлення в Telegram'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {telegramTestResult && (
+              <div
+                className={`p-3 rounded-lg border text-xs leading-relaxed ${
+                  telegramTestResult.ok
+                    ? 'bg-[#F0FDF4] border-[#86EFAC] text-[#15803D]'
+                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                }`}
+              >
+                {telegramTestResult.text}
+              </div>
+            )}
+
+            {/* Instant Autotechnics CSV Upload */}
+            <div className="bg-white border border-[#BBF7D0] rounded-xl p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[#111827]">CSV-прайс Автотехнікс</h3>
+                  <p className="text-xs text-[#5B6472] mt-0.5">
+                    Розділювачі <span className="font-mono">;</span>, <span className="font-mono">,</span> або tab (UTF-8). Імпорт та очищення зберігаються одразу.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadTemplate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg cursor-pointer self-start"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Зразок CSV</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-3 bg-[#F8FAFC] border border-dashed border-[#CBD5E1] rounded-lg">
+                <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingCsv ? 'Імпорт...' : 'Завантажити CSV-файл'}</span>
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleCsvFileChange}
+                    className="sr-only"
+                    disabled={uploadingCsv}
+                  />
+                </label>
+                <div className="text-xs text-[#4B5563] flex-1">
+                  {settings?.autotechnicsCsvCount ? (
+                    <p>
+                      Завантажено:{' '}
+                      <span className="font-semibold text-[#111827]">{settings.autotechnicsCsvCount}</span>{' '}
+                      позицій
+                      {settings.autotechnicsCsvFilename ? ` (${settings.autotechnicsCsvFilename})` : ''}
+                    </p>
+                  ) : (
+                    <p>CSV-прайс ще не завантажено.</p>
+                  )}
+                </div>
+                {settings && settings.autotechnicsCsvCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearCsv}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#B91C1C] hover:underline cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Очистити</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* SECTOR B: Form fields requiring manual Save */}
+          <form
+            onSubmit={handleSaveSettings}
+            className="border-2 border-[#FCD34D] bg-[#FFFBEB]/40 rounded-2xl p-5 sm:p-6 space-y-6"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#FDE68A]">
+              <div>
+                <h2 className="text-lg font-bold text-[#78350F]">
+                  Сектор Б — Параметри магазину та інтеграцій
+                </h2>
+                <p className="text-xs text-[#92400E] mt-0.5">
+                  Після редагування будь-яких полів нижче обовʼязково натисніть кнопку «Зберегти всі налаштування» внизу цього блоку.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#92400E] bg-[#FEF3C7] border border-[#FCD34D] rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center">
+                <Save className="w-3.5 h-3.5" />
+                <span>Потребує натискання кнопки «Зберегти всі налаштування» внизу</span>
+              </span>
+            </div>
+
+            {/* Store Google Sheet & STO Warehouse Google Sheet URLs */}
             <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-5">
               <div>
-                <h2 className="text-lg font-bold text-[#111827]">Підключення Google Таблиць</h2>
+                <h2 className="text-lg font-bold text-[#111827]">Посилання Google Таблиць та Google Входу</h2>
                 <p className="text-sm text-[#5B6472] mt-0.5">
-                  Окрема таблиця магазину (покупці, замовлення, налаштування) та таблиця власного Складу СТО.
+                  Адреси веб-додатків Apps Script для таблиці магазину та Складу СТО, а також Google OAuth Client ID.
                 </p>
               </div>
 
               <div className="space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <label className="text-sm font-semibold text-[#111827]">
-                    URL Google Apps Script — Таблиця інтернет-магазину (покупці, замовлення, налаштування)
-                  </label>
-                  {settings?.storeSheetLastPush && (
-                    <span className="text-xs text-[#5B6472] tabular-nums">
-                      Остання відправка: {new Date(settings.storeSheetLastPush).toLocaleString('uk-UA')}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="url"
-                    value={storeSheetScriptUrl}
-                    onChange={(e) => setStoreSheetScriptUrl(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/.../exec"
-                    className="flex-1 px-3.5 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleTestStoreSheet}
-                    disabled={testingSheet}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] disabled:opacity-60 rounded-lg whitespace-nowrap cursor-pointer min-h-[42px]"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>{testingSheet ? 'Перевірка...' : 'Перевірити звʼязок'}</span>
-                  </button>
-                </div>
+                <label className="block text-sm font-semibold text-[#111827]">
+                  URL Google Apps Script — Таблиця інтернет-магазину (покупці, замовлення, налаштування)
+                </label>
+                <input
+                  type="url"
+                  value={storeSheetScriptUrl}
+                  onChange={(e) => setStoreSheetScriptUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="w-full px-3.5 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
               </div>
 
               <div className="pt-4 border-t border-[#E5E7EB] space-y-2">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                  <label className="text-sm font-semibold text-[#111827]">
-                    URL Google Apps Script — Склад СТО (перевіряється першим)
-                  </label>
-                  {settings && (
-                    <span className="text-xs text-[#5B6472] tabular-nums">
-                      Позицій у базі: {settings.warehouseItemCount}
-                      {settings.warehouseLastSync
-                        ? ` · Оновлено ${new Date(settings.warehouseLastSync).toLocaleString('uk-UA')}`
-                        : ''}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="url"
-                    value={warehouseScriptUrl}
-                    onChange={(e) => setWarehouseScriptUrl(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/.../exec"
-                    className="flex-1 px-3.5 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSyncWarehouse}
-                    disabled={syncingWarehouse}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#111827] hover:bg-[#1F2937] disabled:opacity-60 rounded-lg whitespace-nowrap cursor-pointer min-h-[42px]"
-                  >
-                    <RefreshCw className={`w-4 h-4 ${syncingWarehouse ? 'animate-spin' : ''}`} />
-                    <span>Синхронізувати склад</span>
-                  </button>
-                </div>
+                <label className="block text-sm font-semibold text-[#111827]">
+                  URL Google Apps Script — Склад СТО (перевіряється першим)
+                </label>
+                <input
+                  type="url"
+                  value={warehouseScriptUrl}
+                  onChange={(e) => setWarehouseScriptUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="w-full px-3.5 py-2.5 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                />
               </div>
 
               <div className="pt-4 border-t border-[#E5E7EB] space-y-2">
@@ -1439,7 +1620,7 @@ export function AdminView({
               </div>
             </section>
 
-            {/* Telegram Notifications */}
+            {/* Telegram Notifications Fields */}
             <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                 <div>
@@ -1447,7 +1628,7 @@ export function AdminView({
                     Telegram-сповіщення про замовлення та запис на СТО
                   </h2>
                   <p className="text-sm text-[#5B6472] mt-0.5">
-                    Миттєві повідомлення у ваш Telegram-бот або спільну групу при кожному новому замовленні з Кошика та заявці «Записатися до автоелектрика/діагноста (м. Черкаси)». Токен зберігається на сервері та в Google Таблиці магазину (аркуш «Налаштування»).
+                    Токен і Chat ID для миттєвих сповіщень при нових замовленнях та заявках «Записатися до автоелектрика/діагноста (м. Черкаси)». Перевірити відправку можна кнопкою у Секторі А вище.
                   </p>
                 </div>
                 {settings?.telegramHasToken && (
@@ -1519,76 +1700,146 @@ export function AdminView({
                   </p>
                 </div>
               </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <button
-                  type="button"
-                  disabled={testingTelegram}
-                  onClick={handleTestTelegram}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#1E3A8A] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#93C5FD] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer min-h-[42px]"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>
-                    {testingTelegram
-                      ? 'Надсилаємо тест...'
-                      : 'Надіслати тестове повідомлення в Telegram'}
-                  </span>
-                </button>
-              </div>
-
-              {telegramTestResult && (
-                <div
-                  className={`p-3 rounded-lg border text-xs leading-relaxed ${
-                    telegramTestResult.ok
-                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
-                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
-                  }`}
-                >
-                  {telegramTestResult.text}
-                </div>
-              )}
             </section>
 
-            {/* Markup */}
-            <section className="bg-white border border-[#E2E6EC] rounded-xl p-6">
-              <h2 className="text-lg font-bold text-[#111827]">Націнка на пропозиції постачальників</h2>
-              <p className="text-sm text-[#5B6472] mt-1">
-                Додається до оптових цін (Юнік Трейд, АвтоНова-Д, Автотехнікс). За замовчуванням — 0%.
-              </p>
-              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-                <div>
-                  <label htmlFor="markup-input" className="block text-xs font-medium text-[#374151] mb-1.5">
-                    Відсоток націнки (від 0% і вище)
-                  </label>
-                  <div className="relative max-w-[200px]">
+            {/* Markup & Store Price Correction */}
+            <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-6">
+              <div>
+                <h2 className="text-lg font-bold text-[#111827]">
+                  Націнка та корекція цін магазину
+                </h2>
+                <p className="text-sm text-[#5B6472] mt-1">
+                  Керуйте окремо націнкою на постачальників (API) та власною корекцією/акційною знижкою поверх синхронізованих цін Складу СТО.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                <div className="p-4 bg-[#F8FAFC] border border-[#E2E6EC] rounded-xl space-y-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#111827]">
+                      1. Корекція цін власного Складу СТО
+                    </h3>
+                    <p className="text-xs text-[#5B6472] mt-0.5">
+                      Автоматично перераховує базову (закреслену) та акційну ціни на вітрині і в Кошику без повторної синхронізації.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="shop-markup-input" className="block text-xs font-medium text-[#374151] mb-1.5">
+                        Корекція базової ціни (+ націнка / − знижка)
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="shop-markup-input"
+                          type="number"
+                          min="-90"
+                          max="500"
+                          step="0.5"
+                          value={shopMarkupPercent}
+                          onChange={(e) => setShopMarkupPercent(e.target.value)}
+                          className="w-full px-3.5 py-2 pr-9 text-sm font-semibold tabular-nums bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B]">%</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="shop-custom-discount-input" className="block text-xs font-medium text-[#374151] mb-1.5">
+                        Власна акція магазину (0 = знижка СТО)
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="shop-custom-discount-input"
+                          type="number"
+                          min="0"
+                          max="99"
+                          step="0.5"
+                          value={shopCustomDiscountPercent}
+                          onChange={(e) => setShopCustomDiscountPercent(e.target.value)}
+                          className="w-full px-3.5 py-2 pr-9 text-sm font-semibold tabular-nums bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B]">%</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="shop-custom-discount-name" className="block text-xs font-medium text-[#374151] mb-1.5">
+                      Назва власної акції магазину (необовʼязково)
+                    </label>
                     <input
-                      id="markup-input"
-                      type="number"
-                      min="0"
-                      max="500"
-                      step="0.5"
-                      required
-                      value={markupPercent}
-                      onChange={(e) => setMarkupPercent(e.target.value)}
-                      className="w-full px-3.5 py-2.5 pr-9 text-base font-semibold tabular-nums border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      id="shop-custom-discount-name"
+                      type="text"
+                      maxLength={80}
+                      value={shopCustomDiscountName}
+                      onChange={(e) => setShopCustomDiscountName(e.target.value)}
+                      placeholder="Напр. Акція магазину CDC"
+                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                     />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-[#64748B]">%</span>
+                  </div>
+
+                  <div className="bg-white border border-[#E2E6EC] rounded-lg p-3 text-xs space-y-1">
+                    <p className="font-semibold text-[#111827]">
+                      Приклад для товару СТО {formatPriceUAH(exampleStoBasePrice)} (акція СТО -{exampleStoDiscountPct}%):
+                    </p>
+                    <p className="text-[#4B5563] tabular-nums">
+                      Нова базова ціна:{' '}
+                      <span className="line-through text-[#94A3B8]">{formatPriceUAH(exampleAdjustedBase)}</span>
+                      {' → '}Ціна зі знижкою:{' '}
+                      <span className="font-bold text-[#DC2626]">{formatPriceUAH(exampleFinalPrice)}</span>
+                    </p>
+                    <p className="text-[#64748B]">
+                      Бейдж: <span className="font-semibold text-[#DC2626]">-{Math.round(exampleActiveDiscountPct)}% · {exampleActiveDiscountName}</span>
+                    </p>
                   </div>
                 </div>
-                <div className="bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg p-4 text-xs space-y-1.5">
-                  <p className="font-semibold text-[#111827]">Приклад розрахунку на вітрині</p>
-                  <p className="text-[#4B5563] tabular-nums">
-                    Закупка 1 000 ₴ → Ціна покупцю:{' '}
-                    <span className="font-bold text-[#111827]">
-                      {formatPriceUAH(1000 * (1 + previewMarkup / 100))}
-                    </span>
-                  </p>
-                  <p className="text-[#4B5563] tabular-nums">
-                    Закупка 2 500 ₴ → Ціна покупцю:{' '}
-                    <span className="font-bold text-[#111827]">
-                      {formatPriceUAH(2500 * (1 + previewMarkup / 100))}
-                    </span>
-                  </p>
+
+                <div className="p-4 bg-[#F8FAFC] border border-[#E2E6EC] rounded-xl space-y-4">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#111827]">
+                      2. Націнка на пропозиції постачальників
+                    </h3>
+                    <p className="text-xs text-[#5B6472] mt-0.5">
+                      Додається до оптових цін (Юнік Трейд, АвтоНова-Д, Автотехнікс). За замовчуванням — 0%.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label htmlFor="markup-input" className="block text-xs font-medium text-[#374151] mb-1.5">
+                      Відсоток націнки (від 0% і вище)
+                    </label>
+                    <div className="relative max-w-[200px]">
+                      <input
+                        id="markup-input"
+                        type="number"
+                        min="0"
+                        max="500"
+                        step="0.5"
+                        required
+                        value={markupPercent}
+                        onChange={(e) => setMarkupPercent(e.target.value)}
+                        className="w-full px-3.5 py-2 pr-9 text-sm font-semibold tabular-nums bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B]">%</span>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-[#E2E6EC] rounded-lg p-3 text-xs space-y-1.5">
+                    <p className="font-semibold text-[#111827]">Приклад розрахунку для постачальників</p>
+                    <p className="text-[#4B5563] tabular-nums">
+                      Закупка 1 000 ₴ → Ціна покупцю:{' '}
+                      <span className="font-bold text-[#111827]">
+                        {formatPriceUAH(1000 * (1 + previewMarkup / 100))}
+                      </span>
+                    </p>
+                    <p className="text-[#4B5563] tabular-nums">
+                      Закупка 2 500 ₴ → Ціна покупцю:{' '}
+                      <span className="font-bold text-[#111827]">
+                        {formatPriceUAH(2500 * (1 + previewMarkup / 100))}
+                      </span>
+                    </p>
+                  </div>
                 </div>
               </div>
             </section>
@@ -1785,60 +2036,6 @@ export function AdminView({
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
-              </div>
-            </section>
-
-            {/* Autotechnics CSV */}
-            <section className="bg-white border border-[#E2E6EC] rounded-xl p-6 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-bold text-[#111827]">CSV-прайс Автотехнікс</h2>
-                  <p className="text-sm text-[#5B6472] mt-0.5">
-                    Розділювачі <span className="font-mono">;</span>, <span className="font-mono">,</span> або tab (UTF-8). Відбираються позиції із залишком &gt; 0.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleDownloadTemplate}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg cursor-pointer self-start"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Зразок CSV</span>
-                </button>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 bg-[#F8FAFC] border border-dashed border-[#CBD5E1] rounded-lg">
-                <label className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  <span>{uploadingCsv ? 'Імпорт...' : 'Завантажити CSV-файл'}</span>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={handleCsvFileChange}
-                    className="sr-only"
-                    disabled={uploadingCsv}
-                  />
-                </label>
-                <div className="text-xs text-[#4B5563] flex-1">
-                  {settings?.autotechnicsCsvCount ? (
-                    <p>
-                      Завантажено: <span className="font-semibold text-[#111827]">{settings.autotechnicsCsvCount}</span> позицій
-                      {settings.autotechnicsCsvFilename ? ` (${settings.autotechnicsCsvFilename})` : ''}
-                    </p>
-                  ) : (
-                    <p>CSV-прайс ще не завантажено.</p>
-                  )}
-                </div>
-                {settings && settings.autotechnicsCsvCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleClearCsv}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#B91C1C] hover:underline cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Очистити</span>
-                  </button>
-                )}
               </div>
             </section>
 

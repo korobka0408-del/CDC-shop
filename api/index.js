@@ -501,11 +501,19 @@ function resolveWarehousePricing(item) {
     discountPercent = void 0;
   }
   const hasDiscount = Boolean(discountPercent && discountPercent > 0) || Boolean(baseSalePrice && retailPrice > 0 && baseSalePrice > retailPrice);
+  const resolvedBase = hasDiscount && baseSalePrice && baseSalePrice > retailPrice ? baseSalePrice : void 0;
+  const resolvedDiscountPct = hasDiscount ? discountPercent : void 0;
+  const resolvedDiscountTitle = hasDiscount && rawDiscountTitle ? rawDiscountTitle : void 0;
+  const stoBasePrice = Math.max(0, roundMoney(resolvedBase ?? retailPrice));
   return {
     retailPrice: Math.max(0, retailPrice),
-    baseSalePrice: hasDiscount && baseSalePrice && baseSalePrice > retailPrice ? baseSalePrice : void 0,
-    discountPercent: hasDiscount ? discountPercent : void 0,
-    discountTitle: hasDiscount && rawDiscountTitle ? rawDiscountTitle : void 0
+    baseSalePrice: resolvedBase,
+    discountPercent: resolvedDiscountPct,
+    discountTitle: resolvedDiscountTitle,
+    stoBasePrice,
+    stoSalePrice: hasDiscount && retailPrice > 0 ? roundMoney(retailPrice) : void 0,
+    stoDiscountPercent: resolvedDiscountPct,
+    stoDiscountName: resolvedDiscountTitle
   };
 }
 
@@ -1538,6 +1546,10 @@ function mapWarehouseItem(item, idx) {
     baseSalePrice: pricing.baseSalePrice,
     discountPercent: pricing.discountPercent,
     discountTitle: pricing.discountTitle,
+    stoBasePrice: pricing.stoBasePrice,
+    stoSalePrice: pricing.stoSalePrice,
+    stoDiscountPercent: pricing.stoDiscountPercent,
+    stoDiscountName: pricing.stoDiscountName,
     stock,
     deliveryDaysMin: 0,
     deliveryDaysMax: 0,
@@ -1761,6 +1773,22 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
     const rawMarkup = settingsObj.markupPercent ?? obj.markupPercent;
     const markupNum = typeof rawMarkup === "number" ? rawMarkup : typeof rawMarkup === "string" && rawMarkup.trim() !== "" ? Number(rawMarkup) : void 0;
     const markupPercent = markupNum !== void 0 && Number.isFinite(markupNum) && markupNum >= 0 && markupNum <= 500 ? Math.round(markupNum * 10) / 10 : void 0;
+    const parseOptionalNum = (val) => {
+      if (typeof val === "number" && Number.isFinite(val)) return val;
+      if (typeof val === "string" && val.trim() !== "") {
+        const parsed = Number(val.replace(",", "."));
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return void 0;
+    };
+    const rawShopMarkup = parseOptionalNum(settingsObj.shopMarkupPercent ?? obj.shopMarkupPercent);
+    const shopMarkupPercent = rawShopMarkup !== void 0 && rawShopMarkup >= -90 && rawShopMarkup <= 500 ? Math.round(rawShopMarkup * 10) / 10 : void 0;
+    const rawShopCustomDiscount = parseOptionalNum(
+      settingsObj.shopCustomDiscountPercent ?? obj.shopCustomDiscountPercent
+    );
+    const shopCustomDiscountPercent = rawShopCustomDiscount !== void 0 && rawShopCustomDiscount >= 0 && rawShopCustomDiscount < 100 ? Math.round(rawShopCustomDiscount * 10) / 10 : void 0;
+    const rawShopCustomDiscountName = settingsObj.shopCustomDiscountName ?? obj.shopCustomDiscountName;
+    const shopCustomDiscountName = typeof rawShopCustomDiscountName === "string" ? rawShopCustomDiscountName.trim().slice(0, 80) : void 0;
     const rawClientId = settingsObj.googleOAuthClientId ?? obj.googleOAuthClientId;
     const googleOAuthClientId = typeof rawClientId === "string" && rawClientId.trim() ? rawClientId.trim() : void 0;
     const pickNonEmptyStr = (...candidates) => {
@@ -1875,6 +1903,9 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
         warehouseLastSync,
         adminAccounts,
         markupPercent,
+        shopMarkupPercent,
+        shopCustomDiscountPercent,
+        shopCustomDiscountName,
         googleOAuthClientId,
         uniqueTradeApiUrl,
         uniqueTradeLogin,
@@ -3711,6 +3742,9 @@ function createInitialDb() {
     adminAccounts: defaultAdminAccounts(),
     customers: [],
     markupPercent: 0,
+    shopMarkupPercent: 0,
+    shopCustomDiscountPercent: 0,
+    shopCustomDiscountName: "",
     storeSheetScriptUrl: "",
     storeSheetLastPush: null,
     warehouseScriptUrl: "",
@@ -3762,6 +3796,9 @@ function getDb() {
       cachedDb = {
         ...base,
         ...parsed,
+        shopMarkupPercent: typeof parsed.shopMarkupPercent === "number" && Number.isFinite(parsed.shopMarkupPercent) && parsed.shopMarkupPercent >= -90 && parsed.shopMarkupPercent <= 500 ? Math.round(parsed.shopMarkupPercent * 10) / 10 : 0,
+        shopCustomDiscountPercent: typeof parsed.shopCustomDiscountPercent === "number" && Number.isFinite(parsed.shopCustomDiscountPercent) && parsed.shopCustomDiscountPercent >= 0 && parsed.shopCustomDiscountPercent < 100 ? Math.round(parsed.shopCustomDiscountPercent * 10) / 10 : 0,
+        shopCustomDiscountName: typeof parsed.shopCustomDiscountName === "string" ? parsed.shopCustomDiscountName.trim().slice(0, 80) : "",
         storeSheetScriptUrl: parsed.storeSheetScriptUrl || envStoreSheetUrl,
         warehouseScriptUrl: parsed.warehouseScriptUrl || envWarehouseUrl,
         googleOAuthClientId: typeof parsed.googleOAuthClientId === "string" && parsed.googleOAuthClientId.trim() ? parsed.googleOAuthClientId.trim() : (process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
@@ -3867,6 +3904,9 @@ function buildPersistedSettingsSnapshot(options) {
     email: db.storefront.email,
     workHours: db.storefront.workHours,
     markupPercent: db.markupPercent,
+    shopMarkupPercent: db.shopMarkupPercent,
+    shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+    shopCustomDiscountName: db.shopCustomDiscountName,
     googleOAuthClientId: (db.googleOAuthClientId || "").trim(),
     storefront: {
       ...db.storefront,
@@ -3924,6 +3964,9 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
     warehouseLastSync,
     adminAccounts,
     markupPercent,
+    shopMarkupPercent,
+    shopCustomDiscountPercent,
+    shopCustomDiscountName,
     googleOAuthClientId,
     uniqueTradeApiUrl,
     uniqueTradeLogin,
@@ -3940,6 +3983,18 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
   let changed = false;
   if (typeof markupPercent === "number" && db.markupPercent !== markupPercent) {
     db.markupPercent = markupPercent;
+    changed = true;
+  }
+  if (typeof shopMarkupPercent === "number" && db.shopMarkupPercent !== shopMarkupPercent) {
+    db.shopMarkupPercent = shopMarkupPercent;
+    changed = true;
+  }
+  if (typeof shopCustomDiscountPercent === "number" && db.shopCustomDiscountPercent !== shopCustomDiscountPercent) {
+    db.shopCustomDiscountPercent = shopCustomDiscountPercent;
+    changed = true;
+  }
+  if (typeof shopCustomDiscountName === "string" && db.shopCustomDiscountName !== shopCustomDiscountName) {
+    db.shopCustomDiscountName = shopCustomDiscountName;
     changed = true;
   }
   if (googleOAuthClientId && db.googleOAuthClientId !== googleOAuthClientId) {
@@ -4592,30 +4647,51 @@ function getCustomerOrders(customerId) {
 function getCustomerProfilePublic(record) {
   return toCustomerProfile(record);
 }
-function resolveServerDiscountPricing(rec, markupPercent) {
-  const rawPrice = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" ? rec.retailPrice && rec.retailPrice > 0 ? Math.round(rec.retailPrice * 100) / 100 : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100)) : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+function resolveServerDiscountPricing(rec, markupPercent, shopPricing) {
   if (rec.source !== "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434") {
-    return { price: rawPrice };
+    const supplierPrice = Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+    return { price: supplierPrice };
   }
-  const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0 ? Math.round(rec.baseSalePrice * 100) / 100 : 0;
-  const rawPct = rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100 ? rec.discountPercent : 0;
-  if (rawBase > 0 && rawPrice > 0 && rawPrice < rawBase - 9e-3) {
+  const db = shopPricing ? null : getDb();
+  const effectiveShopMarkupRaw = shopPricing ? shopPricing.shopMarkupPercent : db?.shopMarkupPercent ?? 0;
+  const effectiveCustomPctRaw = shopPricing ? shopPricing.shopCustomDiscountPercent : db?.shopCustomDiscountPercent ?? 0;
+  const effectiveCustomName = (shopPricing ? shopPricing.shopCustomDiscountName : db?.shopCustomDiscountName ?? "").trim();
+  const shopMarkup = Number.isFinite(effectiveShopMarkupRaw) ? Math.max(-90, Math.min(500, effectiveShopMarkupRaw)) : 0;
+  const customDiscountPct = Number.isFinite(effectiveCustomPctRaw) && effectiveCustomPctRaw > 0 && effectiveCustomPctRaw < 100 ? effectiveCustomPctRaw : 0;
+  const fallbackRetail = rec.retailPrice && rec.retailPrice > 0 ? roundMoney(rec.retailPrice) : roundMoney(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+  const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0 ? roundMoney(rec.baseSalePrice) : 0;
+  const stoBasePrice = rec.stoBasePrice && rec.stoBasePrice > 0 ? roundMoney(rec.stoBasePrice) : rawBase > 0 ? rawBase : fallbackRetail;
+  const stoSalePrice = rec.stoSalePrice && rec.stoSalePrice > 0 ? roundMoney(rec.stoSalePrice) : rawBase > 0 && fallbackRetail > 0 && fallbackRetail < rawBase - 9e-3 ? fallbackRetail : 0;
+  const stoDiscountPercent = rec.stoDiscountPercent && rec.stoDiscountPercent > 0 && rec.stoDiscountPercent < 100 ? rec.stoDiscountPercent : rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100 ? rec.discountPercent : 0;
+  const stoDiscountName = (rec.stoDiscountName ?? rec.discountTitle ?? "").trim();
+  const adjustedBasePrice = Math.max(0, roundMoney(stoBasePrice * (1 + shopMarkup / 100)));
+  let activeDiscountPercent = 0;
+  let activeDiscountName = "";
+  if (customDiscountPct > 0) {
+    activeDiscountPercent = customDiscountPct;
+    activeDiscountName = effectiveCustomName || stoDiscountName;
+  } else if (stoDiscountPercent > 0) {
+    activeDiscountPercent = stoDiscountPercent;
+    activeDiscountName = stoDiscountName;
+  } else if (stoSalePrice > 0 && stoBasePrice > 0 && stoSalePrice < stoBasePrice - 9e-3) {
+    activeDiscountPercent = (stoBasePrice - stoSalePrice) / stoBasePrice * 100;
+    activeDiscountName = stoDiscountName;
+  }
+  if (activeDiscountPercent > 0 && activeDiscountPercent < 100) {
+    const finalPrice = Math.max(0, roundMoney(adjustedBasePrice * (1 - activeDiscountPercent / 100)));
     return {
-      price: rawPrice,
-      baseSalePrice: rawBase,
-      discountPercent: rawPct > 0 ? Math.round(rawPct) : Math.round((rawBase - rawPrice) / rawBase * 100)
+      price: finalPrice,
+      baseSalePrice: adjustedBasePrice > finalPrice ? adjustedBasePrice : void 0,
+      discountPercent: Math.round(activeDiscountPercent),
+      discountTitle: activeDiscountName || void 0
     };
   }
-  if (rawPct > 0) {
-    const base = rawBase > 0 ? rawBase : rawPrice;
-    const discounted = Math.round(base * (1 - rawPct / 100) * 100) / 100;
-    return {
-      price: discounted,
-      baseSalePrice: base > discounted ? base : void 0,
-      discountPercent: Math.round(rawPct)
-    };
-  }
-  return { price: rawPrice };
+  return {
+    price: adjustedBasePrice,
+    baseSalePrice: void 0,
+    discountPercent: void 0,
+    discountTitle: void 0
+  };
 }
 function calculateRetailPrice(rec, markupPercent) {
   return resolveServerDiscountPricing(rec, markupPercent).price;
@@ -4691,7 +4767,7 @@ function getAdminWarehouseItems() {
       price: pricing.price,
       baseSalePrice: pricing.baseSalePrice,
       discountPercent: pricing.discountPercent,
-      discountTitle: rec.discountTitle,
+      discountTitle: pricing.discountTitle,
       sourceImageUrl: rec.image || "",
       customPhotoUrl,
       effectivePhotoUrl
@@ -4791,7 +4867,7 @@ function toPublicProduct(rec, markupPercent) {
     price: pricing.price,
     baseSalePrice: pricing.baseSalePrice,
     discountPercent: pricing.discountPercent,
-    discountTitle: rec.discountTitle,
+    discountTitle: pricing.discountTitle,
     currency: "UAH",
     inWarehouseNow,
     availabilityLabel: inWarehouseNow ? "\u0412 \u043D\u0430\u044F\u0432\u043D\u043E\u0441\u0442\u0456 \xB7 \u0412\u0456\u0434\u043F\u0440\u0430\u0432\u043A\u0430 \u0441\u044C\u043E\u0433\u043E\u0434\u043D\u0456" : label,
@@ -5318,6 +5394,9 @@ function getAdminSettingsResponse(actingAdminId) {
   const effectiveTgChatId = (db.telegramChatId || process.env.TELEGRAM_CHAT_ID || "").trim();
   return {
     markupPercent: db.markupPercent,
+    shopMarkupPercent: db.shopMarkupPercent,
+    shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+    shopCustomDiscountName: db.shopCustomDiscountName,
     storeSheetScriptUrl: db.storeSheetScriptUrl || "",
     storeSheetLastPush: db.storeSheetLastPush || null,
     warehouseScriptUrl: db.warehouseScriptUrl,
@@ -5897,6 +5976,25 @@ async function handler(req, res) {
           }
           db.markupPercent = Math.round(m * 10) / 10;
         }
+        if (body.shopMarkupPercent !== void 0) {
+          const sm = Number(body.shopMarkupPercent);
+          if (!Number.isFinite(sm) || sm < -90 || sm > 500) {
+            sendJson(res, 400, { error: "\u041A\u043E\u0440\u0435\u043A\u0446\u0456\u044F \u0446\u0456\u043D \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443 \u043C\u0430\u0454 \u0431\u0443\u0442\u0438 \u0447\u0438\u0441\u043B\u043E\u043C \u0432\u0456\u0434 -90% \u0434\u043E +500%." });
+            return;
+          }
+          db.shopMarkupPercent = Math.round(sm * 10) / 10;
+        }
+        if (body.shopCustomDiscountPercent !== void 0) {
+          const cd = Number(body.shopCustomDiscountPercent);
+          if (!Number.isFinite(cd) || cd < 0 || cd >= 100) {
+            sendJson(res, 400, { error: "\u0412\u043B\u0430\u0441\u043D\u0430 \u0430\u043A\u0446\u0456\u0439\u043D\u0430 \u0437\u043D\u0438\u0436\u043A\u0430 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443 \u043C\u0430\u0454 \u0431\u0443\u0442\u0438 \u0432\u0456\u0434 0% \u0434\u043E 99%." });
+            return;
+          }
+          db.shopCustomDiscountPercent = Math.round(cd * 10) / 10;
+        }
+        if (typeof body.shopCustomDiscountName === "string") {
+          db.shopCustomDiscountName = body.shopCustomDiscountName.trim().slice(0, 80);
+        }
         const urlFields = [
           ["storeSheetScriptUrl", "URL Google \u0422\u0430\u0431\u043B\u0438\u0446\u0456 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443", ""],
           ["warehouseScriptUrl", "URL \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E", ""],
@@ -6005,6 +6103,9 @@ async function handler(req, res) {
                 email: db.storefront.email,
                 workHours: db.storefront.workHours,
                 markupPercent: db.markupPercent,
+                shopMarkupPercent: db.shopMarkupPercent,
+                shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+                shopCustomDiscountName: db.shopCustomDiscountName,
                 googleOAuthClientId: (db.googleOAuthClientId || "").trim(),
                 telegramChatId: (db.telegramChatId || "").trim(),
                 productPhotos: getSheetSafeProductPhotos()
@@ -6017,7 +6118,12 @@ async function handler(req, res) {
             saveDb(db);
           }
         }
-        sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id), sheetSynced });
+        sendJson(res, 200, {
+          settings: getAdminSettingsResponse(admin.id),
+          sheetSynced,
+          publicWarehouseItems: getPublicWarehouseProducts(),
+          warehouseItems: getAdminWarehouseItems()
+        });
         return;
       }
       if (method === "POST" && pathname === "/api/admin/test-unique-trade") {

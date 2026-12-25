@@ -518,6 +518,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           db.markupPercent = Math.round(m * 10) / 10;
         }
 
+        if (body.shopMarkupPercent !== undefined) {
+          const sm = Number(body.shopMarkupPercent);
+          if (!Number.isFinite(sm) || sm < -90 || sm > 500) {
+            sendJson(res, 400, { error: 'Корекція цін магазину має бути числом від -90% до +500%.' });
+            return;
+          }
+          db.shopMarkupPercent = Math.round(sm * 10) / 10;
+        }
+
+        if (body.shopCustomDiscountPercent !== undefined) {
+          const cd = Number(body.shopCustomDiscountPercent);
+          if (!Number.isFinite(cd) || cd < 0 || cd >= 100) {
+            sendJson(res, 400, { error: 'Власна акційна знижка магазину має бути від 0% до 99%.' });
+            return;
+          }
+          db.shopCustomDiscountPercent = Math.round(cd * 10) / 10;
+        }
+
+        if (typeof body.shopCustomDiscountName === 'string') {
+          db.shopCustomDiscountName = body.shopCustomDiscountName.trim().slice(0, 80);
+        }
+
         const urlFields: Array<[keyof typeof db, string, string]> = [
           ['storeSheetScriptUrl', 'URL Google Таблиці магазину', ''],
           ['warehouseScriptUrl', 'URL Складу СТО', ''],
@@ -666,6 +688,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 email: db.storefront.email,
                 workHours: db.storefront.workHours,
                 markupPercent: db.markupPercent,
+                shopMarkupPercent: db.shopMarkupPercent,
+                shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+                shopCustomDiscountName: db.shopCustomDiscountName,
                 googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
                 telegramChatId: (db.telegramChatId || '').trim(),
                 productPhotos: getSheetSafeProductPhotos(),
@@ -678,7 +703,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             saveDb(db);
           }
         }
-        sendJson(res, 200, { settings: getAdminSettingsResponse(admin.id), sheetSynced });
+        sendJson(res, 200, {
+          settings: getAdminSettingsResponse(admin.id),
+          sheetSynced,
+          publicWarehouseItems: getPublicWarehouseProducts(),
+          warehouseItems: getAdminWarehouseItems(),
+        });
         return;
       }
 

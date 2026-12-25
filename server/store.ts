@@ -59,6 +59,13 @@ import {
   type DynamicCatalogGroup,
   type WarehouseGroupId,
 } from '../src/utils/dynamicCatalog';
+import { roundMoney } from '../src/utils/warehouseMapping';
+
+export interface ShopPricingConfig {
+  shopMarkupPercent: number;
+  shopCustomDiscountPercent: number;
+  shopCustomDiscountName: string;
+}
 
 interface AdminAccountRecord {
   id: AdminAccountId;
@@ -87,6 +94,9 @@ interface ServerDb {
   adminAccounts: AdminAccountRecord[];
   customers: CustomerRecord[];
   markupPercent: number;
+  shopMarkupPercent: number;
+  shopCustomDiscountPercent: number;
+  shopCustomDiscountName: string;
   storeSheetScriptUrl: string;
   storeSheetLastPush: string | null;
   warehouseScriptUrl: string;
@@ -253,6 +263,9 @@ function createInitialDb(): ServerDb {
     adminAccounts: defaultAdminAccounts(),
     customers: [],
     markupPercent: 0,
+    shopMarkupPercent: 0,
+    shopCustomDiscountPercent: 0,
+    shopCustomDiscountName: '',
     storeSheetScriptUrl: '',
     storeSheetLastPush: null,
     warehouseScriptUrl: '',
@@ -309,6 +322,24 @@ export function getDb(): ServerDb {
       cachedDb = {
         ...base,
         ...parsed,
+        shopMarkupPercent:
+          typeof parsed.shopMarkupPercent === 'number' &&
+          Number.isFinite(parsed.shopMarkupPercent) &&
+          parsed.shopMarkupPercent >= -90 &&
+          parsed.shopMarkupPercent <= 500
+            ? Math.round(parsed.shopMarkupPercent * 10) / 10
+            : 0,
+        shopCustomDiscountPercent:
+          typeof parsed.shopCustomDiscountPercent === 'number' &&
+          Number.isFinite(parsed.shopCustomDiscountPercent) &&
+          parsed.shopCustomDiscountPercent >= 0 &&
+          parsed.shopCustomDiscountPercent < 100
+            ? Math.round(parsed.shopCustomDiscountPercent * 10) / 10
+            : 0,
+        shopCustomDiscountName:
+          typeof parsed.shopCustomDiscountName === 'string'
+            ? parsed.shopCustomDiscountName.trim().slice(0, 80)
+            : '',
         storeSheetScriptUrl: parsed.storeSheetScriptUrl || envStoreSheetUrl,
         warehouseScriptUrl: parsed.warehouseScriptUrl || envWarehouseUrl,
         googleOAuthClientId:
@@ -453,6 +484,9 @@ export function buildPersistedSettingsSnapshot(options?: {
     email: db.storefront.email,
     workHours: db.storefront.workHours,
     markupPercent: db.markupPercent,
+    shopMarkupPercent: db.shopMarkupPercent,
+    shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+    shopCustomDiscountName: db.shopCustomDiscountName,
     googleOAuthClientId: (db.googleOAuthClientId || '').trim(),
     storefront: {
       ...db.storefront,
@@ -518,6 +552,9 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
     warehouseLastSync,
     adminAccounts,
     markupPercent,
+    shopMarkupPercent,
+    shopCustomDiscountPercent,
+    shopCustomDiscountName,
     googleOAuthClientId,
     uniqueTradeApiUrl,
     uniqueTradeLogin,
@@ -535,6 +572,24 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
 
   if (typeof markupPercent === 'number' && db.markupPercent !== markupPercent) {
     db.markupPercent = markupPercent;
+    changed = true;
+  }
+  if (typeof shopMarkupPercent === 'number' && db.shopMarkupPercent !== shopMarkupPercent) {
+    db.shopMarkupPercent = shopMarkupPercent;
+    changed = true;
+  }
+  if (
+    typeof shopCustomDiscountPercent === 'number' &&
+    db.shopCustomDiscountPercent !== shopCustomDiscountPercent
+  ) {
+    db.shopCustomDiscountPercent = shopCustomDiscountPercent;
+    changed = true;
+  }
+  if (
+    typeof shopCustomDiscountName === 'string' &&
+    db.shopCustomDiscountName !== shopCustomDiscountName
+  ) {
+    db.shopCustomDiscountName = shopCustomDiscountName;
     changed = true;
   }
 
@@ -1352,46 +1407,102 @@ export function getCustomerProfilePublic(record: CustomerRecord): CustomerProfil
  * CATALOG & SEARCH
  * =========================== */
 
-function resolveServerDiscountPricing(rec: InventoryRecord, markupPercent: number): {
+export function resolveServerDiscountPricing(
+  rec: InventoryRecord,
+  markupPercent: number,
+  shopPricing?: ShopPricingConfig
+): {
   price: number;
   baseSalePrice?: number;
   discountPercent?: number;
+  discountTitle?: string;
 } {
-  const rawPrice =
-    rec.source === 'Наш склад'
-      ? rec.retailPrice && rec.retailPrice > 0
-        ? Math.round(rec.retailPrice * 100) / 100
-        : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100))
-      : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
-
   if (rec.source !== 'Наш склад') {
-    return { price: rawPrice };
+    const supplierPrice = Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+    return { price: supplierPrice };
   }
 
-  const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0
-    ? Math.round(rec.baseSalePrice * 100) / 100
-    : 0;
-  const rawPct = rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100
-    ? rec.discountPercent
-    : 0;
+  const db = shopPricing ? null : getDb();
+  const effectiveShopMarkupRaw = shopPricing ? shopPricing.shopMarkupPercent : (db?.shopMarkupPercent ?? 0);
+  const effectiveCustomPctRaw = shopPricing
+    ? shopPricing.shopCustomDiscountPercent
+    : (db?.shopCustomDiscountPercent ?? 0);
+  const effectiveCustomName = (
+    shopPricing ? shopPricing.shopCustomDiscountName : (db?.shopCustomDiscountName ?? '')
+  ).trim();
 
-  if (rawBase > 0 && rawPrice > 0 && rawPrice < rawBase - 0.009) {
+  const shopMarkup = Number.isFinite(effectiveShopMarkupRaw)
+    ? Math.max(-90, Math.min(500, effectiveShopMarkupRaw))
+    : 0;
+  const customDiscountPct =
+    Number.isFinite(effectiveCustomPctRaw) && effectiveCustomPctRaw > 0 && effectiveCustomPctRaw < 100
+      ? effectiveCustomPctRaw
+      : 0;
+
+  // Resolve raw STO parameters with backward compatibility for previously synced items
+  const fallbackRetail =
+    rec.retailPrice && rec.retailPrice > 0
+      ? roundMoney(rec.retailPrice)
+      : roundMoney(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+  const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0 ? roundMoney(rec.baseSalePrice) : 0;
+
+  const stoBasePrice =
+    rec.stoBasePrice && rec.stoBasePrice > 0
+      ? roundMoney(rec.stoBasePrice)
+      : rawBase > 0
+        ? rawBase
+        : fallbackRetail;
+
+  const stoSalePrice =
+    rec.stoSalePrice && rec.stoSalePrice > 0
+      ? roundMoney(rec.stoSalePrice)
+      : rawBase > 0 && fallbackRetail > 0 && fallbackRetail < rawBase - 0.009
+        ? fallbackRetail
+        : 0;
+
+  const stoDiscountPercent =
+    rec.stoDiscountPercent && rec.stoDiscountPercent > 0 && rec.stoDiscountPercent < 100
+      ? rec.stoDiscountPercent
+      : rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100
+        ? rec.discountPercent
+        : 0;
+
+  const stoDiscountName = (rec.stoDiscountName ?? rec.discountTitle ?? '').trim();
+
+  // Apply store-level markup/discount correction on top of raw STO base price
+  const adjustedBasePrice = Math.max(0, roundMoney(stoBasePrice * (1 + shopMarkup / 100)));
+
+  // Active discount priority: custom store discount > STO discount percent > STO sale/base ratio
+  let activeDiscountPercent = 0;
+  let activeDiscountName = '';
+
+  if (customDiscountPct > 0) {
+    activeDiscountPercent = customDiscountPct;
+    activeDiscountName = effectiveCustomName || stoDiscountName;
+  } else if (stoDiscountPercent > 0) {
+    activeDiscountPercent = stoDiscountPercent;
+    activeDiscountName = stoDiscountName;
+  } else if (stoSalePrice > 0 && stoBasePrice > 0 && stoSalePrice < stoBasePrice - 0.009) {
+    activeDiscountPercent = ((stoBasePrice - stoSalePrice) / stoBasePrice) * 100;
+    activeDiscountName = stoDiscountName;
+  }
+
+  if (activeDiscountPercent > 0 && activeDiscountPercent < 100) {
+    const finalPrice = Math.max(0, roundMoney(adjustedBasePrice * (1 - activeDiscountPercent / 100)));
     return {
-      price: rawPrice,
-      baseSalePrice: rawBase,
-      discountPercent: rawPct > 0 ? Math.round(rawPct) : Math.round(((rawBase - rawPrice) / rawBase) * 100),
+      price: finalPrice,
+      baseSalePrice: adjustedBasePrice > finalPrice ? adjustedBasePrice : undefined,
+      discountPercent: Math.round(activeDiscountPercent),
+      discountTitle: activeDiscountName || undefined,
     };
   }
-  if (rawPct > 0) {
-    const base = rawBase > 0 ? rawBase : rawPrice;
-    const discounted = Math.round(base * (1 - rawPct / 100) * 100) / 100;
-    return {
-      price: discounted,
-      baseSalePrice: base > discounted ? base : undefined,
-      discountPercent: Math.round(rawPct),
-    };
-  }
-  return { price: rawPrice };
+
+  return {
+    price: adjustedBasePrice,
+    baseSalePrice: undefined,
+    discountPercent: undefined,
+    discountTitle: undefined,
+  };
 }
 
 export function calculateRetailPrice(rec: InventoryRecord, markupPercent: number): number {
@@ -1485,7 +1596,7 @@ export function getAdminWarehouseItems(): AdminWarehouseItem[] {
       price: pricing.price,
       baseSalePrice: pricing.baseSalePrice,
       discountPercent: pricing.discountPercent,
-      discountTitle: rec.discountTitle,
+      discountTitle: pricing.discountTitle,
       sourceImageUrl: rec.image || '',
       customPhotoUrl,
       effectivePhotoUrl,
@@ -1603,7 +1714,7 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
     price: pricing.price,
     baseSalePrice: pricing.baseSalePrice,
     discountPercent: pricing.discountPercent,
-    discountTitle: rec.discountTitle,
+    discountTitle: pricing.discountTitle,
     currency: 'UAH',
     inWarehouseNow,
     availabilityLabel: inWarehouseNow ? 'В наявності · Відправка сьогодні' : label,
@@ -2298,6 +2409,9 @@ export function getAdminSettingsResponse(actingAdminId: AdminAccountId): AdminSe
   const effectiveTgChatId = (db.telegramChatId || process.env.TELEGRAM_CHAT_ID || '').trim();
   return {
     markupPercent: db.markupPercent,
+    shopMarkupPercent: db.shopMarkupPercent,
+    shopCustomDiscountPercent: db.shopCustomDiscountPercent,
+    shopCustomDiscountName: db.shopCustomDiscountName,
     storeSheetScriptUrl: db.storeSheetScriptUrl || '',
     storeSheetLastPush: db.storeSheetLastPush || null,
     warehouseScriptUrl: db.warehouseScriptUrl,

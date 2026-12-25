@@ -493,8 +493,13 @@ export function AdminWarehousePhotos({
               «Налаштування» Google Таблиці.
             </p>
           </div>
-          <div className="text-xs font-semibold text-[#334155] bg-[#F8FAFC] border border-[#E2E6EC] rounded-lg px-3 py-2 tabular-nums shrink-0">
-            Із фото: {withPhotoCount} / {items.length}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#15803D] bg-[#DCFCE7] border border-[#86EFAC] rounded-lg px-2.5 py-2 whitespace-nowrap">
+              ⚡ Зберігається автоматично одразу після дії
+            </span>
+            <div className="text-xs font-semibold text-[#334155] bg-[#F8FAFC] border border-[#E2E6EC] rounded-lg px-3 py-2 tabular-nums">
+              Із фото: {withPhotoCount} / {items.length}
+            </div>
           </div>
         </div>
 

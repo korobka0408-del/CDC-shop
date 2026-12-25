@@ -151,6 +151,10 @@ export interface ResolvedWarehousePricing {
   baseSalePrice?: number;
   discountPercent?: number;
   discountTitle?: string;
+  stoBasePrice: number;
+  stoSalePrice?: number;
+  stoDiscountPercent?: number;
+  stoDiscountName?: string;
 }
 
 const DISCOUNT_PERCENT_KEYS = [
@@ -204,7 +208,7 @@ const SALE_PRICE_KEYS = ['salePrice', 'saleprice'];
 
 /**
  * Resolves base old price, final discounted price (preserving kopecks), discount percent,
- * and promo title from an STO warehouse item.
+ * promo title, and raw STO pricing parameters from an STO warehouse item.
  */
 export function resolveWarehousePricing(item: Record<string, unknown>): ResolvedWarehousePricing {
   // Parse discount percent (accepts 20, "20%", "-20", etc.)
@@ -272,10 +276,20 @@ export function resolveWarehousePricing(item: Record<string, unknown>): Resolved
     Boolean(discountPercent && discountPercent > 0) ||
     Boolean(baseSalePrice && retailPrice > 0 && baseSalePrice > retailPrice);
 
+  const resolvedBase =
+    hasDiscount && baseSalePrice && baseSalePrice > retailPrice ? baseSalePrice : undefined;
+  const resolvedDiscountPct = hasDiscount ? discountPercent : undefined;
+  const resolvedDiscountTitle = hasDiscount && rawDiscountTitle ? rawDiscountTitle : undefined;
+  const stoBasePrice = Math.max(0, roundMoney(resolvedBase ?? retailPrice));
+
   return {
     retailPrice: Math.max(0, retailPrice),
-    baseSalePrice: hasDiscount && baseSalePrice && baseSalePrice > retailPrice ? baseSalePrice : undefined,
-    discountPercent: hasDiscount ? discountPercent : undefined,
-    discountTitle: hasDiscount && rawDiscountTitle ? rawDiscountTitle : undefined,
+    baseSalePrice: resolvedBase,
+    discountPercent: resolvedDiscountPct,
+    discountTitle: resolvedDiscountTitle,
+    stoBasePrice,
+    stoSalePrice: hasDiscount && retailPrice > 0 ? roundMoney(retailPrice) : undefined,
+    stoDiscountPercent: resolvedDiscountPct,
+    stoDiscountName: resolvedDiscountTitle,
   };
 }
