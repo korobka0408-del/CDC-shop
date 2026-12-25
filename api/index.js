@@ -489,12 +489,16 @@ function resolveWarehousePricing(item) {
     baseSalePrice = roundMoney(baseCandidate);
     retailPrice = roundMoney(baseCandidate * (1 - rawDiscountPercent / 100));
     discountPercent = Math.round(rawDiscountPercent);
+  } else if (saleCandidate > 0 && rawDiscountPercent > 0 && rawDiscountPercent < 100) {
+    baseSalePrice = roundMoney(saleCandidate);
+    retailPrice = roundMoney(saleCandidate * (1 - rawDiscountPercent / 100));
+    discountPercent = Math.round(rawDiscountPercent);
   } else if (saleCandidate > 0) {
     retailPrice = roundMoney(saleCandidate);
-    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : void 0;
+    discountPercent = void 0;
   } else if (baseCandidate > 0) {
     retailPrice = roundMoney(baseCandidate);
-    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : void 0;
+    discountPercent = void 0;
   }
   const hasDiscount = Boolean(discountPercent && discountPercent > 0) || Boolean(baseSalePrice && retailPrice > 0 && baseSalePrice > retailPrice);
   return {
@@ -4588,12 +4592,33 @@ function getCustomerOrders(customerId) {
 function getCustomerProfilePublic(record) {
   return toCustomerProfile(record);
 }
-function calculateRetailPrice(rec, markupPercent) {
-  if (rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434") {
-    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice * 100) / 100;
-    return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+function resolveServerDiscountPricing(rec, markupPercent) {
+  const rawPrice = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" ? rec.retailPrice && rec.retailPrice > 0 ? Math.round(rec.retailPrice * 100) / 100 : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100)) : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+  if (rec.source !== "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434") {
+    return { price: rawPrice };
   }
-  return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+  const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0 ? Math.round(rec.baseSalePrice * 100) / 100 : 0;
+  const rawPct = rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100 ? rec.discountPercent : 0;
+  if (rawBase > 0 && rawPrice > 0 && rawPrice < rawBase - 9e-3) {
+    return {
+      price: rawPrice,
+      baseSalePrice: rawBase,
+      discountPercent: rawPct > 0 ? Math.round(rawPct) : Math.round((rawBase - rawPrice) / rawBase * 100)
+    };
+  }
+  if (rawPct > 0) {
+    const base = rawBase > 0 ? rawBase : rawPrice;
+    const discounted = Math.round(base * (1 - rawPct / 100) * 100) / 100;
+    return {
+      price: discounted,
+      baseSalePrice: base > discounted ? base : void 0,
+      discountPercent: Math.round(rawPct)
+    };
+  }
+  return { price: rawPrice };
+}
+function calculateRetailPrice(rec, markupPercent) {
+  return resolveServerDiscountPricing(rec, markupPercent).price;
 }
 function normalizePhotoKey(raw) {
   return raw.trim().toLowerCase();
@@ -4653,21 +4678,19 @@ function applyStoredPhotosToSyncedWarehouse(items, warehousePhotos) {
 function getAdminWarehouseItems() {
   const db = getDb();
   return db.warehouseItems.map((rec) => {
-    const price = calculateRetailPrice(rec, db.markupPercent);
+    const pricing = resolveServerDiscountPricing(rec, db.markupPercent);
     const entry = findWarehousePhotoEntry(db.warehousePhotos, rec.sku, rec.id);
     const customPhotoUrl = entry.found ? entry.value : "";
     const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || "";
-    const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice * 100) / 100 : rec.baseSalePrice;
-    const discountPercent = rec.discountPercent && rec.discountPercent > 0 ? Math.round(rec.discountPercent) : baseSalePrice && baseSalePrice > price ? Math.round((baseSalePrice - price) / baseSalePrice * 100) : void 0;
     return {
       id: rec.id,
       sku: rec.sku,
       brand: rec.brand,
       title: rec.title,
       stock: rec.stock,
-      price,
-      baseSalePrice,
-      discountPercent,
+      price: pricing.price,
+      baseSalePrice: pricing.baseSalePrice,
+      discountPercent: pricing.discountPercent,
       discountTitle: rec.discountTitle,
       sourceImageUrl: rec.image || "",
       customPhotoUrl,
@@ -4756,9 +4779,7 @@ function toPublicProduct(rec, markupPercent) {
   const db = getDb();
   const inWarehouseNow = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" && rec.stock > 0;
   const label = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
-  const price = calculateRetailPrice(rec, markupPercent);
-  const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice * 100) / 100 : rec.baseSalePrice;
-  const discountPercent = rec.discountPercent && rec.discountPercent > 0 ? Math.round(rec.discountPercent) : baseSalePrice && baseSalePrice > price ? Math.round((baseSalePrice - price) / baseSalePrice * 100) : void 0;
+  const pricing = resolveServerDiscountPricing(rec, markupPercent);
   const image = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" ? resolveWarehousePhoto(rec, db.warehousePhotos) : rec.image?.trim() || void 0;
   return {
     id: rec.id,
@@ -4767,9 +4788,9 @@ function toPublicProduct(rec, markupPercent) {
     brand: rec.brand,
     title: rec.title,
     categoryId: rec.categoryId,
-    price,
-    baseSalePrice,
-    discountPercent,
+    price: pricing.price,
+    baseSalePrice: pricing.baseSalePrice,
+    discountPercent: pricing.discountPercent,
     discountTitle: rec.discountTitle,
     currency: "UAH",
     inWarehouseNow,

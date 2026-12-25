@@ -114,7 +114,7 @@ export function ProductModal({ product, productPhotos, onClose, onAddToCart }: P
                           discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
                         }`}
                       >
-                        {formatPriceUAH(product.price)}
+                        {formatPriceUAH(discount.finalPrice)}
                       </span>
                     </div>
                     {discount.hasDiscount && discount.title && (

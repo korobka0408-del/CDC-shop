@@ -314,7 +314,9 @@ export function CartDrawer({
 
   if (!open) return null;
 
-  const subtotal = items.reduce((sum, it) => sum + it.product.price * it.quantity, 0);
+  const subtotal = Math.round(
+    items.reduce((sum, it) => sum + getProductDiscountInfo(it.product).finalPrice * it.quantity, 0) * 100
+  ) / 100;
   const belowMinimum = subtotal < MIN_ORDER_AMOUNT;
   const remainingToMinimum = Math.max(0, Math.ceil(MIN_ORDER_AMOUNT - subtotal));
   const cartShipping = getCartShippingEstimate(items.map((it) => it.product));
@@ -1206,8 +1208,8 @@ export function CartDrawer({
                                   {formatPriceUAH(discount.oldPrice * quantity)}
                                 </span>
                               )}
-                              <span className="block text-sm font-bold text-[#111827] tabular-nums leading-tight">
-                                {formatPriceUAH(product.price * quantity)}
+                              <span className={`block text-sm font-bold tabular-nums leading-tight ${discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'}`}>
+                                {formatPriceUAH(discount.finalPrice * quantity)}
                               </span>
                               {discount.hasDiscount && discount.title && (
                                 <span className="block text-[11px] font-medium text-red-600 mt-0.5 leading-tight">

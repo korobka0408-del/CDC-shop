@@ -1352,12 +1352,50 @@ export function getCustomerProfilePublic(record: CustomerRecord): CustomerProfil
  * CATALOG & SEARCH
  * =========================== */
 
-export function calculateRetailPrice(rec: InventoryRecord, markupPercent: number): number {
-  if (rec.source === 'Наш склад') {
-    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice * 100) / 100;
-    return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+function resolveServerDiscountPricing(rec: InventoryRecord, markupPercent: number): {
+  price: number;
+  baseSalePrice?: number;
+  discountPercent?: number;
+} {
+  const rawPrice =
+    rec.source === 'Наш склад'
+      ? rec.retailPrice && rec.retailPrice > 0
+        ? Math.round(rec.retailPrice * 100) / 100
+        : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100))
+      : Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+
+  if (rec.source !== 'Наш склад') {
+    return { price: rawPrice };
   }
-  return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
+
+  const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0
+    ? Math.round(rec.baseSalePrice * 100) / 100
+    : 0;
+  const rawPct = rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100
+    ? rec.discountPercent
+    : 0;
+
+  if (rawBase > 0 && rawPrice > 0 && rawPrice < rawBase - 0.009) {
+    return {
+      price: rawPrice,
+      baseSalePrice: rawBase,
+      discountPercent: rawPct > 0 ? Math.round(rawPct) : Math.round(((rawBase - rawPrice) / rawBase) * 100),
+    };
+  }
+  if (rawPct > 0) {
+    const base = rawBase > 0 ? rawBase : rawPrice;
+    const discounted = Math.round(base * (1 - rawPct / 100) * 100) / 100;
+    return {
+      price: discounted,
+      baseSalePrice: base > discounted ? base : undefined,
+      discountPercent: Math.round(rawPct),
+    };
+  }
+  return { price: rawPrice };
+}
+
+export function calculateRetailPrice(rec: InventoryRecord, markupPercent: number): number {
+  return resolveServerDiscountPricing(rec, markupPercent).price;
 }
 
 export function normalizePhotoKey(raw: string): string {
@@ -1433,20 +1471,10 @@ export function applyStoredPhotosToSyncedWarehouse(
 export function getAdminWarehouseItems(): AdminWarehouseItem[] {
   const db = getDb();
   return db.warehouseItems.map((rec) => {
-    const price = calculateRetailPrice(rec, db.markupPercent);
+    const pricing = resolveServerDiscountPricing(rec, db.markupPercent);
     const entry = findWarehousePhotoEntry(db.warehousePhotos, rec.sku, rec.id);
     const customPhotoUrl = entry.found ? entry.value : '';
     const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || '';
-    const baseSalePrice =
-      rec.baseSalePrice && rec.baseSalePrice > price
-        ? Math.round(rec.baseSalePrice * 100) / 100
-        : rec.baseSalePrice;
-    const discountPercent =
-      rec.discountPercent && rec.discountPercent > 0
-        ? Math.round(rec.discountPercent)
-        : baseSalePrice && baseSalePrice > price
-          ? Math.round(((baseSalePrice - price) / baseSalePrice) * 100)
-          : undefined;
 
     return {
       id: rec.id,
@@ -1454,9 +1482,9 @@ export function getAdminWarehouseItems(): AdminWarehouseItem[] {
       brand: rec.brand,
       title: rec.title,
       stock: rec.stock,
-      price,
-      baseSalePrice,
-      discountPercent,
+      price: pricing.price,
+      baseSalePrice: pricing.baseSalePrice,
+      discountPercent: pricing.discountPercent,
       discountTitle: rec.discountTitle,
       sourceImageUrl: rec.image || '',
       customPhotoUrl,
@@ -1560,17 +1588,7 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
   const db = getDb();
   const inWarehouseNow = rec.source === 'Наш склад' && rec.stock > 0;
   const label = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
-  const price = calculateRetailPrice(rec, markupPercent);
-  const baseSalePrice =
-    rec.baseSalePrice && rec.baseSalePrice > price
-      ? Math.round(rec.baseSalePrice * 100) / 100
-      : rec.baseSalePrice;
-  const discountPercent =
-    rec.discountPercent && rec.discountPercent > 0
-      ? Math.round(rec.discountPercent)
-      : baseSalePrice && baseSalePrice > price
-        ? Math.round(((baseSalePrice - price) / baseSalePrice) * 100)
-        : undefined;
+  const pricing = resolveServerDiscountPricing(rec, markupPercent);
   const image =
     rec.source === 'Наш склад'
       ? resolveWarehousePhoto(rec, db.warehousePhotos)
@@ -1582,9 +1600,9 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
     brand: rec.brand,
     title: rec.title,
     categoryId: rec.categoryId,
-    price,
-    baseSalePrice,
-    discountPercent,
+    price: pricing.price,
+    baseSalePrice: pricing.baseSalePrice,
+    discountPercent: pricing.discountPercent,
     discountTitle: rec.discountTitle,
     currency: 'UAH',
     inWarehouseNow,

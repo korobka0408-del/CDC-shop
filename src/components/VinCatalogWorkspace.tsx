@@ -341,7 +341,7 @@ export function VinCatalogWorkspace({
                 discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
               }`}
             >
-              {formatPriceUAH(product.price)}
+              {formatPriceUAH(discount.finalPrice)}
             </span>
           </div>
 

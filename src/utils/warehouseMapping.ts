@@ -255,12 +255,17 @@ export function resolveWarehousePricing(item: Record<string, unknown>): Resolved
     baseSalePrice = roundMoney(baseCandidate);
     retailPrice = roundMoney(baseCandidate * (1 - rawDiscountPercent / 100));
     discountPercent = Math.round(rawDiscountPercent);
+  } else if (saleCandidate > 0 && rawDiscountPercent > 0 && rawDiscountPercent < 100) {
+    // Only salePrice + discountPercent were sent (no separate lower price): compute final discounted price
+    baseSalePrice = roundMoney(saleCandidate);
+    retailPrice = roundMoney(saleCandidate * (1 - rawDiscountPercent / 100));
+    discountPercent = Math.round(rawDiscountPercent);
   } else if (saleCandidate > 0) {
     retailPrice = roundMoney(saleCandidate);
-    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : undefined;
+    discountPercent = undefined;
   } else if (baseCandidate > 0) {
     retailPrice = roundMoney(baseCandidate);
-    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : undefined;
+    discountPercent = undefined;
   }
 
   const hasDiscount =

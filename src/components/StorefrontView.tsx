@@ -874,20 +874,18 @@ export function StorefrontView({
                   {/* Price & Buy row aligned across cards */}
                   <div className="mt-auto pt-4 flex items-end justify-between gap-3 border-t border-[#F1F5F9]">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                        {discount.hasDiscount && discount.oldPrice > 0 && (
-                          <span className="line-through text-slate-400 text-xs tabular-nums whitespace-nowrap">
-                            {formatPriceUAH(discount.oldPrice)}
-                          </span>
-                        )}
-                        <span
-                          className={`text-xl font-bold tabular-nums leading-tight whitespace-nowrap ${
-                            discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
-                          }`}
-                        >
-                          {formatPriceUAH(product.price)}
+                      {discount.hasDiscount && discount.oldPrice > 0 && (
+                        <span className="block line-through text-slate-400 text-sm tabular-nums leading-tight whitespace-nowrap">
+                          {formatPriceUAH(discount.oldPrice)}
                         </span>
-                      </div>
+                      )}
+                      <span
+                        className={`block text-xl font-bold tabular-nums leading-tight whitespace-nowrap ${
+                          discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
+                        }`}
+                      >
+                        {formatPriceUAH(discount.finalPrice)}
+                      </span>
                       {discount.hasDiscount && discount.title && (
                         <span className="block text-xs font-medium text-red-600 mt-0.5 leading-snug">
                           {discount.title}

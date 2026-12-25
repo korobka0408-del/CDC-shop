@@ -54,27 +54,56 @@ export interface PublicProduct {
 export function getProductDiscountInfo(product: PublicProduct): {
   hasDiscount: boolean;
   oldPrice: number;
+  finalPrice: number;
   percent: number;
   title: string;
 } {
-  const base = Number(product.baseSalePrice || 0);
+  const rawPrice = Math.round((Number(product.price) || 0) * 100) / 100;
+  const rawBase = Math.round((Number(product.baseSalePrice) || 0) * 100) / 100;
   const rawPct = Number(product.discountPercent || 0);
-  const hasDiscount = rawPct > 0 || (base > 0 && base > product.price);
+  const hasValidPct = rawPct > 0 && rawPct < 100;
+  const alreadyDiscounted = rawBase > 0 && rawPrice > 0 && rawPrice < rawBase - 0.009;
+  const hasDiscount = hasValidPct || alreadyDiscounted;
+
   if (!hasDiscount) {
-    return { hasDiscount: false, oldPrice: 0, percent: 0, title: '' };
+    return { hasDiscount: false, oldPrice: 0, finalPrice: rawPrice, percent: 0, title: '' };
   }
-  const computedPct =
-    rawPct > 0
-      ? Math.round(rawPct)
-      : base > product.price && base > 0
-        ? Math.round(((base - product.price) / base) * 100)
-        : 0;
-  const roundedBase = Math.round(base * 100) / 100;
+
+  if (alreadyDiscounted) {
+    const pct =
+      hasValidPct
+        ? Math.round(rawPct)
+        : Math.round(((rawBase - rawPrice) / rawBase) * 100);
+    return {
+      hasDiscount: true,
+      oldPrice: rawBase,
+      finalPrice: rawPrice,
+      percent: pct,
+      title: (product.discountTitle || '').trim(),
+    };
+  }
+
+  // Discount percentage is active, but price has not been reduced yet
+  const baseForCalc = rawBase > 0 ? rawBase : rawPrice;
+  const finalPrice = Math.round(baseForCalc * (1 - rawPct / 100) * 100) / 100;
   return {
     hasDiscount: true,
-    oldPrice: roundedBase > product.price ? roundedBase : 0,
-    percent: computedPct,
+    oldPrice: baseForCalc > finalPrice ? baseForCalc : 0,
+    finalPrice,
+    percent: Math.round(rawPct),
     title: (product.discountTitle || '').trim(),
+  };
+}
+
+export function withDiscountedProduct(product: PublicProduct): PublicProduct {
+  const discount = getProductDiscountInfo(product);
+  if (!discount.hasDiscount) return product;
+  return {
+    ...product,
+    price: discount.finalPrice,
+    baseSalePrice: discount.oldPrice > 0 ? discount.oldPrice : product.baseSalePrice,
+    discountPercent: discount.percent > 0 ? discount.percent : product.discountPercent,
+    discountTitle: discount.title || product.discountTitle,
   };
 }
 

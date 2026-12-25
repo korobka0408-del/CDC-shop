@@ -12,6 +12,7 @@ import type { StickySearchMode } from './components/StickySearchDock';
 import { StorefrontView } from './components/StorefrontView';
 import {
   CATEGORIES,
+  withDiscountedProduct,
   type ActiveVinVehicle,
   type CartItem,
   type CategoryId,
@@ -713,12 +714,13 @@ export default function App() {
   }, [fetchSearch, loadStorefrontConfig]);
 
   const handleAddToCart = useCallback(
-    (product: PublicProduct) => {
+    (rawProduct: PublicProduct) => {
+      const product = withDiscountedProduct(rawProduct);
       setCart((prev) => {
         const idx = prev.findIndex((it) => it.product.id === product.id);
         if (idx >= 0) {
           const next = [...prev];
-          next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
+          next[idx] = { ...next[idx], product, quantity: next[idx].quantity + 1 };
           return next;
         }
         return [...prev, { product, quantity: 1 }];
