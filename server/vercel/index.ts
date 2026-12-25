@@ -844,6 +844,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           catalogCount: diag.catalogCount,
           priceStatuses: diag.priceStatuses,
           priceResponseNote: diag.priceResponseNote,
+          ...(diag.rawPricePreview ? { rawPricePreview: diag.rawPricePreview } : {}),
           inStockCount: diag.inStockCount,
           sample: sample
             ? {

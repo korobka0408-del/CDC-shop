@@ -1927,6 +1927,12 @@ function dedupeKey(rec: InventoryRecord): string {
   return `${normalizeSearchToken(rec.oem)}|${normalizeSearchToken(rec.sku)}`;
 }
 
+function supplierOfferDedupeKey(rec: InventoryRecord): string {
+  const brand = normalizeSearchToken(rec.brand);
+  const sku = normalizeSearchToken(rec.sku || rec.oem);
+  return `${brand}|${sku}`;
+}
+
 async function getSupplierPool(params: {
   query: string;
   candidateQueries?: string[];
@@ -2109,6 +2115,7 @@ export async function searchCatalog(options: {
   }
 
   const coveredKeys = new Set(warehouseMatches.map(dedupeKey));
+  const coveredBrandSkuKeys = new Set(warehouseMatches.map(supplierOfferDedupeKey));
   const usedIds = new Set(warehouseMatches.map((r) => r.id));
 
   // When browsing a category with no text query, pull supplier offers using a clean category seed keyword
@@ -2149,17 +2156,21 @@ export async function searchCatalog(options: {
     } else if (!matchesFilter(rec)) {
       continue;
     }
-    const key = dedupeKey(rec);
-    if (coveredKeys.has(key)) continue;
+    const oemSkuKey = dedupeKey(rec);
+    const brandSkuKey = supplierOfferDedupeKey(rec);
+    if (coveredKeys.has(oemSkuKey) || coveredBrandSkuKeys.has(brandSkuKey)) continue;
 
-    const existing = supplierByKey.get(key);
+    const existing = supplierByKey.get(brandSkuKey);
     if (!existing) {
-      supplierByKey.set(key, rec);
+      supplierByKey.set(brandSkuKey, rec);
     } else if (
       rec.wholesalePrice < existing.wholesalePrice ||
       (rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin)
     ) {
-      supplierByKey.set(key, rec);
+      if (!rec.image && existing.image) rec.image = existing.image;
+      supplierByKey.set(brandSkuKey, rec);
+    } else if (!existing.image && rec.image) {
+      existing.image = rec.image;
     }
   }
 

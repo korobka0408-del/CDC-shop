@@ -115,7 +115,12 @@ export function AdminView({
   const [testingUtr, setTestingUtr] = useState(false);
   const [utrTestResult, setUtrTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingAutonova, setTestingAutonova] = useState(false);
-  const [autonovaTestResult, setAutonovaTestResult] = useState<{ ok: boolean; text: string; details?: string } | null>(null);
+  const [autonovaTestResult, setAutonovaTestResult] = useState<{
+    ok: boolean;
+    text: string;
+    details?: string;
+    rawPreview?: string;
+  } | null>(null);
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [telegramTestResult, setTelegramTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
@@ -666,11 +671,17 @@ export function AdminView({
       const priceText = data.priceResponseNote || (Array.isArray(data.priceStatuses) && data.priceStatuses.length > 0 ? `HTTP ${data.priceStatuses.join(', ')}` : '—');
       const detailsLine = `Авторизація: ${authStatusText} · Артикулів у каталозі: ${catalogText} · Сервер цін: ${priceText}`;
 
+      const rawPreview =
+        typeof data.rawPricePreview === 'string' && data.rawPricePreview.trim()
+          ? data.rawPricePreview.trim().slice(0, 150)
+          : undefined;
+
       if (!res.ok || !data.ok) {
         setAutonovaTestResult({
           ok: false,
           text: data.error || 'Не вдалося підключитися до АвтоНова-Д.',
           details: detailsLine,
+          rawPreview,
         });
         return;
       }
@@ -688,6 +699,7 @@ export function AdminView({
           ok: true,
           text: `Авторизація успішна, але за запитом 06A115561B знайдено 0 позицій у наявності (артикулів у каталозі: ${data.catalogCount ?? 0}).`,
           details: detailsLine,
+          rawPreview,
         });
       }
     } catch {
@@ -2032,6 +2044,11 @@ export function AdminView({
                       {autonovaTestResult.details && (
                         <p className="text-[11px] opacity-85 font-mono break-words">
                           {autonovaTestResult.details}
+                        </p>
+                      )}
+                      {autonovaTestResult.rawPreview && (
+                        <p className="text-[11px] opacity-90 font-mono break-all bg-black/5 rounded px-2 py-1">
+                          Сирий JSON (перші 150 симв.): {autonovaTestResult.rawPreview}
                         </p>
                       )}
                     </div>
