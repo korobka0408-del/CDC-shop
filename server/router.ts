@@ -7,6 +7,8 @@ import {
   type OrderStatus,
 } from '../src/types';
 import {
+  AUTONOVA_AUTH,
+  AUTONOVA_BASE,
   UTR_BASE,
   parseAutotechnicsCsv,
   pushToStoreSheet,
@@ -14,6 +16,7 @@ import {
   saveWarehouseToStoreSheet,
   sendTelegramAdminNotification,
   syncWarehouseFromAppsScript,
+  testAutonovaConnection,
   testUniqueTradeConnection,
   validateExternalUrl,
 } from './integrations';
@@ -770,6 +773,80 @@ export function createApiRouter() {
             wholesalePrice: sample.wholesalePrice,
             retailPrice: samplePrice,
             stock: sample.stock,
+          }
+        : null,
+    });
+  });
+
+  // Admin diagnostic test for Autonova-D search using 06A115561B
+  router.post('/api/admin/test-autonova', requireAdmin, async (req, res) => {
+    const db = getDb();
+    const b = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const authUrl =
+      typeof b.authUrl === 'string' && b.authUrl.trim()
+        ? b.authUrl.trim()
+        : db.autonovaAuthUrl || AUTONOVA_AUTH;
+    const catalogUrl =
+      typeof b.catalogUrl === 'string' && b.catalogUrl.trim()
+        ? b.catalogUrl.trim()
+        : db.autonovaCatalogUrl || AUTONOVA_BASE;
+    const login =
+      typeof b.login === 'string' && b.login.trim() ? b.login.trim() : db.autonovaLogin;
+    const password =
+      typeof b.password === 'string' && b.password.trim() ? b.password.trim() : db.autonovaPassword;
+    const clientId =
+      typeof b.clientId === 'string' && b.clientId.trim() ? b.clientId.trim() : db.autonovaClientId;
+    const query =
+      typeof b.query === 'string' && b.query.trim() ? b.query.trim().slice(0, 60) : '06A115561B';
+    const markup =
+      typeof b.markupPercent === 'number' && Number.isFinite(b.markupPercent) && b.markupPercent >= 0
+        ? b.markupPercent
+        : db.markupPercent;
+
+    const diag = await testAutonovaConnection({
+      authUrl,
+      catalogUrl,
+      login,
+      password,
+      clientId,
+      query,
+    });
+
+    if (!diag.ok) {
+      res.status(502).json({
+        ok: false,
+        query,
+        error: diag.error || 'Помилка перевірки зʼєднання з АвтоНова-Д.',
+        authStatus: diag.authStatus,
+        catalogStatus: diag.catalogStatus ?? 0,
+        catalogCount: diag.catalogCount,
+        priceStatuses: diag.priceStatuses,
+        priceResponseNote: diag.priceResponseNote,
+        inStockCount: 0,
+      });
+      return;
+    }
+
+    const sample = diag.items[0];
+    const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
+    res.json({
+      ok: true,
+      query,
+      authStatus: diag.authStatus,
+      catalogStatus: diag.catalogStatus ?? 200,
+      catalogCount: diag.catalogCount,
+      priceStatuses: diag.priceStatuses,
+      priceResponseNote: diag.priceResponseNote,
+      inStockCount: diag.inStockCount,
+      sample: sample
+        ? {
+            brand: sample.brand,
+            sku: sample.sku,
+            title: sample.title,
+            wholesalePrice: sample.wholesalePrice,
+            retailPrice: samplePrice,
+            stock: sample.stock,
+            deliveryDaysMin: sample.deliveryDaysMin,
           }
         : null,
     });

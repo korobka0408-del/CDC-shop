@@ -114,6 +114,8 @@ export function AdminView({
   const [testingSheet, setTestingSheet] = useState(false);
   const [testingUtr, setTestingUtr] = useState(false);
   const [utrTestResult, setUtrTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingAutonova, setTestingAutonova] = useState(false);
+  const [autonovaTestResult, setAutonovaTestResult] = useState<{ ok: boolean; text: string; details?: string } | null>(null);
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [telegramTestResult, setTelegramTestResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [syncingWarehouse, setSyncingWarehouse] = useState(false);
@@ -634,6 +636,67 @@ export function AdminView({
       setUtrTestResult({ ok: false, text: 'Помилка зʼєднання із сервером під час тесту Юнік Трейд.' });
     } finally {
       setTestingUtr(false);
+    }
+  };
+
+  const handleTestAutonova = async () => {
+    if (!token) return;
+    setAutonovaTestResult(null);
+    setTestingAutonova(true);
+    try {
+      const res = await fetch('/api/admin/test-autonova', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          authUrl: autonovaAuthUrl.trim(),
+          catalogUrl: autonovaCatalogUrl.trim(),
+          login: autonovaLogin.trim(),
+          clientId: autonovaClientId.trim(),
+          password: autonovaPassword.trim() || undefined,
+          query: '06A115561B',
+          markupPercent: Number.isFinite(Number(markupPercent)) ? Number(markupPercent) : 0,
+        }),
+      });
+      const data = await res.json();
+      const authStatusText = data.authStatus ? `HTTP ${data.authStatus}` : 'немає відповіді';
+      const catalogText = `${data.catalogCount ?? 0} шт.${data.catalogStatus ? ` (HTTP ${data.catalogStatus})` : ''}`;
+      const priceText = data.priceResponseNote || (Array.isArray(data.priceStatuses) && data.priceStatuses.length > 0 ? `HTTP ${data.priceStatuses.join(', ')}` : '—');
+      const detailsLine = `Авторизація: ${authStatusText} · Артикулів у каталозі: ${catalogText} · Сервер цін: ${priceText}`;
+
+      if (!res.ok || !data.ok) {
+        setAutonovaTestResult({
+          ok: false,
+          text: data.error || 'Не вдалося підключитися до АвтоНова-Д.',
+          details: detailsLine,
+        });
+        return;
+      }
+      if (data.inStockCount > 0) {
+        const sample = data.sample
+          ? ` (напр. ${data.sample.brand} ${data.sample.sku} — ${formatPriceUAH(data.sample.retailPrice)} з націнкою, залишок ${data.sample.stock}, строк ${data.sample.deliveryDaysMin ?? 2} дн.)`
+          : '';
+        setAutonovaTestResult({
+          ok: true,
+          text: `Успішно! Знайдено позицій із наявністю > 0: ${data.inStockCount}${sample}.`,
+          details: detailsLine,
+        });
+      } else {
+        setAutonovaTestResult({
+          ok: true,
+          text: `Авторизація успішна, але за запитом 06A115561B знайдено 0 позицій у наявності (артикулів у каталозі: ${data.catalogCount ?? 0}).`,
+          details: detailsLine,
+        });
+      }
+    } catch {
+      setAutonovaTestResult({
+        ok: false,
+        text: 'Помилка зʼєднання із сервером під час тесту АвтоНова-Д.',
+      });
+    } finally {
+      setTestingAutonova(false);
     }
   };
 
@@ -1947,6 +2010,32 @@ export function AdminView({
                     }
                     className="w-full px-3 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
+                  <button
+                    type="button"
+                    disabled={testingAutonova}
+                    onClick={handleTestAutonova}
+                    className="w-full py-2 px-3 text-xs font-semibold text-[#1E3A8A] bg-white hover:bg-[#EFF6FF] border border-[#93C5FD] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    {testingAutonova
+                      ? 'Перевіряємо пошук 06A115561B...'
+                      : 'Перевірити пошук (06A115561B)'}
+                  </button>
+                  {autonovaTestResult && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs leading-relaxed space-y-1 ${
+                        autonovaTestResult.ok
+                          ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                          : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                      }`}
+                    >
+                      <p className="font-medium">{autonovaTestResult.text}</p>
+                      {autonovaTestResult.details && (
+                        <p className="text-[11px] opacity-85 font-mono break-words">
+                          {autonovaTestResult.details}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

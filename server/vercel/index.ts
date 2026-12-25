@@ -6,6 +6,8 @@ import {
 } from '../../src/types';
 import { WAREHOUSE_GROUP_ORDER, type WarehouseGroupId } from '../../src/utils/dynamicCatalog';
 import {
+  AUTONOVA_AUTH,
+  AUTONOVA_BASE,
   UTR_BASE,
   parseAutotechnicsCsv,
   pushToStoreSheet,
@@ -13,6 +15,7 @@ import {
   saveWarehouseToStoreSheet,
   sendTelegramAdminNotification,
   syncWarehouseFromAppsScript,
+  testAutonovaConnection,
   testUniqueTradeConnection,
   validateExternalUrl,
 } from '../integrations';
@@ -768,6 +771,89 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
                 wholesalePrice: sample.wholesalePrice,
                 retailPrice: samplePrice,
                 stock: sample.stock,
+              }
+            : null,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/test-autonova') {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { ok: false, error: bodyResult.error });
+          return;
+        }
+        const db = getDb();
+        const b = bodyResult.data;
+        const authUrl =
+          typeof b.authUrl === 'string' && b.authUrl.trim()
+            ? b.authUrl.trim()
+            : db.autonovaAuthUrl || AUTONOVA_AUTH;
+        const catalogUrl =
+          typeof b.catalogUrl === 'string' && b.catalogUrl.trim()
+            ? b.catalogUrl.trim()
+            : db.autonovaCatalogUrl || AUTONOVA_BASE;
+        const login =
+          typeof b.login === 'string' && b.login.trim() ? b.login.trim() : db.autonovaLogin;
+        const password =
+          typeof b.password === 'string' && b.password.trim()
+            ? b.password.trim()
+            : db.autonovaPassword;
+        const clientId =
+          typeof b.clientId === 'string' && b.clientId.trim()
+            ? b.clientId.trim()
+            : db.autonovaClientId;
+        const query =
+          typeof b.query === 'string' && b.query.trim() ? b.query.trim().slice(0, 60) : '06A115561B';
+        const markup =
+          typeof b.markupPercent === 'number' && Number.isFinite(b.markupPercent) && b.markupPercent >= 0
+            ? b.markupPercent
+            : db.markupPercent;
+
+        const diag = await testAutonovaConnection({
+          authUrl,
+          catalogUrl,
+          login,
+          password,
+          clientId,
+          query,
+        });
+
+        if (!diag.ok) {
+          sendJson(res, 502, {
+            ok: false,
+            query,
+            error: diag.error || 'Помилка перевірки зʼєднання з АвтоНова-Д.',
+            authStatus: diag.authStatus,
+            catalogStatus: diag.catalogStatus ?? 0,
+            catalogCount: diag.catalogCount,
+            priceStatuses: diag.priceStatuses,
+            priceResponseNote: diag.priceResponseNote,
+            inStockCount: 0,
+          });
+          return;
+        }
+
+        const sample = diag.items[0];
+        const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
+        sendJson(res, 200, {
+          ok: true,
+          query,
+          authStatus: diag.authStatus,
+          catalogStatus: diag.catalogStatus ?? 200,
+          catalogCount: diag.catalogCount,
+          priceStatuses: diag.priceStatuses,
+          priceResponseNote: diag.priceResponseNote,
+          inStockCount: diag.inStockCount,
+          sample: sample
+            ? {
+                brand: sample.brand,
+                sku: sample.sku,
+                title: sample.title,
+                wholesalePrice: sample.wholesalePrice,
+                retailPrice: samplePrice,
+                stock: sample.stock,
+                deliveryDaysMin: sample.deliveryDaysMin,
               }
             : null,
         });
