@@ -300,7 +300,34 @@ export function AdminWarehousePhotos({
         onProductPhotosUpdatedRef.current(mergedPhotos);
 
         if (list.length > 0) {
-          hydrateList(list, mergedPhotos);
+          const cachedSyncRaw = (() => {
+            try {
+              return (localStorage.getItem('cdc_warehouse_last_sync') || '').trim();
+            } catch {
+              return '';
+            }
+          })();
+          const serverSyncRaw =
+            typeof data.warehouseLastSync === 'string' ? data.warehouseLastSync.trim() : '';
+          const cachedTs = cachedSyncRaw ? Date.parse(cachedSyncRaw) : 0;
+          const serverTs = serverSyncRaw ? Date.parse(serverSyncRaw) : 0;
+          const keepCached =
+            cachedList.length > 0 &&
+            Number.isFinite(cachedTs) &&
+            cachedTs > 0 &&
+            cachedTs > (Number.isFinite(serverTs) ? serverTs : 0);
+          if (keepCached) {
+            hydrateList(cachedList, mergedPhotos);
+          } else {
+            hydrateList(list, mergedPhotos);
+            if (serverSyncRaw) {
+              try {
+                localStorage.setItem('cdc_warehouse_last_sync', serverSyncRaw);
+              } catch {
+                // Ignore storage quota errors
+              }
+            }
+          }
           loaded = true;
         }
       }

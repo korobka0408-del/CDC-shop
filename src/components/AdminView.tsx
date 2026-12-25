@@ -149,9 +149,113 @@ export function AdminView({
     return '';
   }, [readCachedStorefront]);
 
+  const WAREHOUSE_ITEMS_KEY = 'cdc_warehouse_items';
+  const WAREHOUSE_ITEMS_ADMIN_KEY = 'cdc_warehouse_items_v1';
+  const WAREHOUSE_LAST_SYNC_KEY = 'cdc_warehouse_last_sync';
+  const WAREHOUSE_SYNC_META_KEY = 'cdc_warehouse_sync_meta';
+
+  const readCachedWarehouseMeta = useCallback((): {
+    warehouseItemCount: number;
+    warehouseLastSync: string | null;
+  } | null => {
+    try {
+      const rawLastSync = (localStorage.getItem(WAREHOUSE_LAST_SYNC_KEY) || '').trim();
+      const rawItems = localStorage.getItem(WAREHOUSE_ITEMS_KEY) || localStorage.getItem(WAREHOUSE_ITEMS_ADMIN_KEY);
+      let itemsCount = -1;
+      if (rawItems) {
+        try {
+          const parsedItems = JSON.parse(rawItems);
+          if (Array.isArray(parsedItems)) itemsCount = parsedItems.length;
+        } catch {
+          // Ignore malformed items JSON
+        }
+      }
+      const rawMeta = localStorage.getItem(WAREHOUSE_SYNC_META_KEY);
+      let metaCount = -1;
+      let metaSync: string | null = null;
+      if (rawMeta) {
+        try {
+          const parsed = JSON.parse(rawMeta) as { warehouseItemCount?: unknown; warehouseLastSync?: unknown };
+          if (typeof parsed?.warehouseItemCount === 'number' && Number.isFinite(parsed.warehouseItemCount)) {
+            metaCount = parsed.warehouseItemCount;
+          }
+          if (typeof parsed?.warehouseLastSync === 'string' && parsed.warehouseLastSync.trim()) {
+            metaSync = parsed.warehouseLastSync.trim();
+          }
+        } catch {
+          // Ignore malformed meta JSON
+        }
+      }
+      const lastSync = rawLastSync || metaSync;
+      const count = itemsCount >= 0 ? itemsCount : metaCount;
+      if (count < 0 || !lastSync) return null;
+      return { warehouseItemCount: count, warehouseLastSync: lastSync };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const persistWarehouseMeta = useCallback((warehouseItemCount: number, warehouseLastSync: string | null) => {
+    if (!warehouseLastSync || !Number.isFinite(warehouseItemCount) || warehouseItemCount < 0) return;
+    try {
+      localStorage.setItem(WAREHOUSE_LAST_SYNC_KEY, warehouseLastSync);
+      localStorage.setItem(
+        WAREHOUSE_SYNC_META_KEY,
+        JSON.stringify({ warehouseItemCount, warehouseLastSync })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const pickFreshestWarehouseMeta = useCallback(
+    (
+      prev: Pick<AdminSettingsResponse, 'warehouseItemCount' | 'warehouseLastSync'> | null,
+      incoming: Pick<AdminSettingsResponse, 'warehouseItemCount' | 'warehouseLastSync'>
+    ): { warehouseItemCount: number; warehouseLastSync: string | null } => {
+      const candidates: Array<{ warehouseItemCount: number; warehouseLastSync: string | null; ts: number }> = [];
+      const pushCandidate = (
+        src: Pick<AdminSettingsResponse, 'warehouseItemCount' | 'warehouseLastSync'> | null
+      ) => {
+        if (!src) return;
+        const ts = src.warehouseLastSync ? Date.parse(src.warehouseLastSync) : NaN;
+        candidates.push({
+          warehouseItemCount: src.warehouseItemCount,
+          warehouseLastSync: src.warehouseLastSync,
+          ts: Number.isFinite(ts) ? ts : 0,
+        });
+      };
+      pushCandidate(incoming);
+      pushCandidate(prev);
+      pushCandidate(readCachedWarehouseMeta());
+
+      let best = candidates[0];
+      for (let i = 1; i < candidates.length; i += 1) {
+        if (candidates[i].ts > best.ts) {
+          best = candidates[i];
+        }
+      }
+      return {
+        warehouseItemCount: best.warehouseItemCount,
+        warehouseLastSync: best.warehouseLastSync,
+      };
+    },
+    [readCachedWarehouseMeta]
+  );
+
   const hydrateSettings = useCallback(
     (s: AdminSettingsResponse) => {
-      setSettings(s);
+      setSettings((prev) => {
+        const freshest = pickFreshestWarehouseMeta(prev, s);
+        if (freshest.warehouseLastSync) {
+          persistWarehouseMeta(freshest.warehouseItemCount, freshest.warehouseLastSync);
+        }
+        return {
+          ...s,
+          warehouseItemCount: freshest.warehouseItemCount,
+          warehouseLastSync: freshest.warehouseLastSync,
+        };
+      });
       setMarkupPercent(String(s.markupPercent));
       setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
       const serverWarehouseUrl = (s.warehouseScriptUrl || '').trim();
@@ -212,7 +316,7 @@ export function AdminView({
       }
       setStorefrontDraft(mergedDraft);
     },
-    [readCachedLogoUrl, readCachedStorefront]
+    [persistWarehouseMeta, pickFreshestWarehouseMeta, readCachedLogoUrl, readCachedStorefront]
   );
 
   const fetchAdminData = useCallback(
@@ -414,8 +518,11 @@ export function AdminView({
         // Ignore storage quota errors
       }
       const nextClientId = (googleOAuthClientId.trim() || nextSettings.googleOAuthClientId || '').trim();
+      const preservedWarehouse = pickFreshestWarehouseMeta(settings, nextSettings);
       hydrateSettings({
         ...nextSettings,
+        warehouseItemCount: preservedWarehouse.warehouseItemCount,
+        warehouseLastSync: preservedWarehouse.warehouseLastSync,
         googleOAuthClientId: nextClientId,
         telegramChatId: nextTelegramChatId,
         storefront: effectiveStorefront,
@@ -530,7 +637,52 @@ export function AdminView({
         setFeedback({ type: 'err', text: data.error || 'Помилка синхронізації Складу СТО.' });
         return;
       }
-      hydrateSettings(data.settings as AdminSettingsResponse);
+      const syncedSettings = data.settings as AdminSettingsResponse;
+      const freshLastSync =
+        (typeof data.warehouseLastSync === 'string' && data.warehouseLastSync.trim()) ||
+        syncedSettings.warehouseLastSync ||
+        new Date().toISOString();
+      const freshPublicItems = Array.isArray(data.publicWarehouseItems)
+        ? data.publicWarehouseItems
+        : null;
+      const freshAdminItems = Array.isArray(data.warehouseItems) ? data.warehouseItems : null;
+      const freshCount =
+        typeof data.syncedCount === 'number' && Number.isFinite(data.syncedCount)
+          ? data.syncedCount
+          : freshPublicItems
+            ? freshPublicItems.length
+            : syncedSettings.warehouseItemCount;
+      const syncedUrl = (syncedSettings.warehouseScriptUrl || warehouseScriptUrl || '').trim();
+      if (syncedUrl) {
+        setWarehouseScriptUrl(syncedUrl);
+        try {
+          localStorage.setItem('cdc_warehouse_script_url', syncedUrl);
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      // Immediately persist synced warehouse items and timestamp in localStorage
+      try {
+        if (freshPublicItems && freshPublicItems.length > 0) {
+          localStorage.setItem(WAREHOUSE_ITEMS_KEY, JSON.stringify(freshPublicItems));
+        } else if (freshAdminItems && freshAdminItems.length > 0) {
+          localStorage.setItem(WAREHOUSE_ITEMS_KEY, JSON.stringify(freshAdminItems));
+        }
+        if (freshAdminItems && freshAdminItems.length > 0) {
+          localStorage.setItem(WAREHOUSE_ITEMS_ADMIN_KEY, JSON.stringify(freshAdminItems));
+        }
+        localStorage.setItem(WAREHOUSE_LAST_SYNC_KEY, freshLastSync);
+      } catch {
+        // Ignore storage quota errors
+      }
+      persistWarehouseMeta(freshCount, freshLastSync);
+      // Update warehouse metadata without overwriting unsaved edits in the settings form
+      setSettings((prev) => ({
+        ...(prev || syncedSettings),
+        warehouseScriptUrl: syncedUrl || (prev || syncedSettings).warehouseScriptUrl,
+        warehouseItemCount: freshCount,
+        warehouseLastSync: freshLastSync,
+      }));
       setPhotosRefreshSignal((n) => n + 1);
       onCatalogMutated();
       const count = typeof data.inStockCount === 'number' ? data.inStockCount : data.syncedCount;

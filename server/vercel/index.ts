@@ -10,6 +10,7 @@ import {
   parseAutotechnicsCsv,
   pushToStoreSheet,
   saveSettingsToStoreSheet,
+  saveWarehouseToStoreSheet,
   sendTelegramAdminNotification,
   syncWarehouseFromAppsScript,
   testUniqueTradeConnection,
@@ -30,7 +31,9 @@ import {
   getDb,
   getPublicProductById,
   getPublicProductPhotos,
+  getPublicWarehouseProducts,
   getSheetSafeProductPhotos,
+  getSheetSafeWarehouseItems,
   getSheetSafeWarehousePhotos,
   getSitemapProductEntries,
   loginCustomer,
@@ -159,6 +162,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         categories: CATEGORIES,
         activeGroups: groups,
         warehouseTotalInStock: totalInStock,
+        warehouseLastSync: db.warehouseLastSync || null,
         productPhotos: getPublicProductPhotos(),
         googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
         laximoCatalogConfigured: Boolean(db.laximoApiUrl && db.laximoApiKey),
@@ -851,11 +855,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           db.warehouseItems = applyStoredPhotosToSyncedWarehouse(items, db.warehousePhotos);
           db.warehouseLastSync = new Date().toISOString();
           saveDb(db);
+          let sheetSaved = false;
+          if (db.storeSheetScriptUrl) {
+            const safeItems = getSheetSafeWarehouseItems(db.warehouseItems);
+            const snapshot = buildPersistedSettingsSnapshot({
+              includeAdminAccounts: false,
+              includeWarehouse: true,
+            });
+            const [whRes] = await Promise.all([
+              saveWarehouseToStoreSheet(
+                db.storeSheetScriptUrl,
+                safeItems,
+                db.warehouseLastSync
+              ).catch(() => ({ ok: false as const })),
+              saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({
+                ok: false as const,
+              })),
+            ]);
+            sheetSaved = whRes.ok;
+          }
           const inStockCount = db.warehouseItems.filter((i) => i.stock > 0).length;
           sendJson(res, 200, {
             syncedCount: db.warehouseItems.length,
             inStockCount,
-            message: `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО (збережено прикріплені фото)`,
+            warehouseLastSync: db.warehouseLastSync,
+            sheetSaved,
+            warehouseItems: getAdminWarehouseItems(),
+            publicWarehouseItems: getPublicWarehouseProducts(),
+            message: sheetSaved
+              ? `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО та збережено в Google Таблиці магазину`
+              : `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО (збережено прикріплені фото)`,
             settings: getAdminSettingsResponse(admin.id),
           });
         } catch {
@@ -868,7 +897,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
       }
 
       if (method === 'GET' && pathname === '/api/admin/warehouse-items') {
-        sendJson(res, 200, { items: getAdminWarehouseItems(), productPhotos: getPublicProductPhotos() });
+        await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {});
+        sendJson(res, 200, {
+          items: getAdminWarehouseItems(),
+          warehouseLastSync: getDb().warehouseLastSync || null,
+          productPhotos: getPublicProductPhotos(),
+        });
         return;
       }
 

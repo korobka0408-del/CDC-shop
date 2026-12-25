@@ -420,8 +420,24 @@ async function syncAdminAccountsFromSheetIfNeeded(force = false): Promise<void> 
   }
 }
 
+export function getSheetSafeWarehouseItems(items?: InventoryRecord[]): InventoryRecord[] {
+  const source = items ?? getDb().warehouseItems;
+  return source.map((rec) => {
+    const img = rec.image && rec.image.length <= 20_000 ? rec.image : undefined;
+    return img ? { ...rec, image: img } : { ...rec, image: undefined };
+  });
+}
+
+export function getPublicWarehouseProducts(): PublicProduct[] {
+  const db = getDb();
+  return db.warehouseItems
+    .filter((rec) => rec.stock > 0 && (rec.retailPrice ?? rec.wholesalePrice) > 0)
+    .map((rec) => toPublicProduct(rec, db.markupPercent));
+}
+
 export function buildPersistedSettingsSnapshot(options?: {
   includeAdminAccounts?: boolean;
+  includeWarehouse?: boolean;
 }): Record<string, unknown> {
   const db = getDb();
   const safeLogo = db.storefront.logoUrl && db.storefront.logoUrl.length <= 45_000
@@ -457,6 +473,15 @@ export function buildPersistedSettingsSnapshot(options?: {
     telegramChatId: db.telegramChatId || '',
     updatedAt: new Date().toISOString(),
   };
+  if (options?.includeWarehouse) {
+    snapshot.warehouseScriptUrl = db.warehouseScriptUrl || '';
+    snapshot.warehouseLastSync = db.warehouseLastSync || null;
+    snapshot.warehouseItemCount = db.warehouseItems.length;
+    const safeItems = getSheetSafeWarehouseItems(db.warehouseItems);
+    if (safeItems.length > 0 && safeItems.length <= 200) {
+      snapshot.warehouseItems = safeItems;
+    }
+  }
   if (options?.includeAdminAccounts) {
     snapshot.adminAccounts = db.adminAccounts.map((a) => ({
       id: a.id,
@@ -489,6 +514,8 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
     storefront,
     productPhotos,
     warehousePhotos,
+    warehouseItems,
+    warehouseLastSync,
     adminAccounts,
     markupPercent,
     googleOAuthClientId,
@@ -627,6 +654,22 @@ export async function syncStoreSettingsFromSheetIfNeeded(force = false): Promise
       match.login = row.login;
       match.passwordHash = row.passwordHash;
       if (row.displayName) match.displayName = row.displayName;
+      changed = true;
+    }
+  }
+
+  // Hydrate newer warehouse snapshot from Google Sheet (never overwrite fresher local items)
+  if (Array.isArray(warehouseItems) && warehouseItems.length > 0) {
+    const sheetTs = warehouseLastSync ? Date.parse(warehouseLastSync) : NaN;
+    const currentTs = db.warehouseLastSync ? Date.parse(db.warehouseLastSync) : NaN;
+    const sheetIsNewer =
+      db.warehouseItems.length === 0 ||
+      (Number.isFinite(sheetTs) && (!Number.isFinite(currentTs) || sheetTs > currentTs));
+    if (sheetIsNewer) {
+      db.warehouseItems = applyStoredPhotosToSyncedWarehouse(warehouseItems, db.warehousePhotos);
+      if (warehouseLastSync) {
+        db.warehouseLastSync = warehouseLastSync;
+      }
       changed = true;
     }
   }

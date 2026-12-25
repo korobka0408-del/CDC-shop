@@ -70,6 +70,39 @@ const LEGACY_STOREFRONT_STORAGE_KEY = 'cdc_storefront_v1';
 const GOOGLE_CLIENT_ID_STORAGE_KEY = 'cdc_google_oauth_client_id';
 const CUSTOMER_TOKEN_STORAGE_KEY = 'cdc_customer_token_v1';
 const CUSTOMER_PROFILE_STORAGE_KEY = 'cdc_customer_profile_v1';
+const WAREHOUSE_ITEMS_STORAGE_KEY = 'cdc_warehouse_items';
+const WAREHOUSE_LAST_SYNC_STORAGE_KEY = 'cdc_warehouse_last_sync';
+
+function loadCachedWarehouseSnapshot(): {
+  items: PublicProduct[];
+  lastSync: string | null;
+  ts: number;
+} {
+  try {
+    const rawSync = (localStorage.getItem(WAREHOUSE_LAST_SYNC_STORAGE_KEY) || '').trim();
+    const rawItems = localStorage.getItem(WAREHOUSE_ITEMS_STORAGE_KEY);
+    if (!rawItems) return { items: [], lastSync: rawSync || null, ts: 0 };
+    const parsed = JSON.parse(rawItems);
+    if (!Array.isArray(parsed)) return { items: [], lastSync: rawSync || null, ts: 0 };
+    const valid = parsed.filter(
+      (it): it is PublicProduct =>
+        Boolean(it) &&
+        typeof it === 'object' &&
+        typeof it.id === 'string' &&
+        typeof it.sku === 'string' &&
+        typeof it.price === 'number' &&
+        it.inWarehouseNow === true
+    );
+    const ts = rawSync ? Date.parse(rawSync) : 0;
+    return {
+      items: valid,
+      lastSync: rawSync || null,
+      ts: Number.isFinite(ts) ? ts : 0,
+    };
+  } catch {
+    return { items: [], lastSync: null, ts: 0 };
+  }
+}
 
 function loadInitialCustomerToken(): string | null {
   try {
@@ -299,6 +332,7 @@ export default function App() {
   const lastDecodedVinRef = useRef<string>('');
   const activeVinRef = useRef<ActiveVinVehicle | null>(activeVin);
   const selectedCarRef = useRef<SelectedCar | null>(selectedCar);
+  const serverWarehouseLastSyncRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   activeVinRef.current = activeVin;
   selectedCarRef.current = selectedCar;
@@ -448,8 +482,19 @@ export default function App() {
         if (Array.isArray(data?.activeGroups)) {
           setActiveGroups(data.activeGroups as DynamicCatalogGroup[]);
         }
+        if (typeof data?.warehouseLastSync === 'string' && data.warehouseLastSync.trim()) {
+          serverWarehouseLastSyncRef.current = data.warehouseLastSync.trim();
+        }
         if (typeof data?.warehouseTotalInStock === 'number') {
-          setWarehouseTotalInStock(data.warehouseTotalInStock);
+          const cached = loadCachedWarehouseSnapshot();
+          const serverTs = serverWarehouseLastSyncRef.current
+            ? Date.parse(serverWarehouseLastSyncRef.current)
+            : 0;
+          if (cached.items.length > 0 && cached.ts > (Number.isFinite(serverTs) ? serverTs : 0)) {
+            setWarehouseTotalInStock(cached.items.length);
+          } else {
+            setWarehouseTotalInStock(data.warehouseTotalInStock);
+          }
         }
       })
       .catch(() => {})
@@ -529,7 +574,20 @@ export default function App() {
         const res = await fetch(`/api/search?${params.toString()}`);
         if (!res.ok) throw new Error('search_failed');
         const data = await res.json();
-        setProducts((data.items || []) as PublicProduct[]);
+        const serverItems = (data.items || []) as PublicProduct[];
+        if (!trimmedQ && category === 'all' && group === 'all') {
+          const cached = loadCachedWarehouseSnapshot();
+          const serverTs = serverWarehouseLastSyncRef.current
+            ? Date.parse(serverWarehouseLastSyncRef.current)
+            : 0;
+          if (cached.items.length > 0 && cached.ts > (Number.isFinite(serverTs) ? serverTs : 0)) {
+            setProducts(cached.items);
+          } else {
+            setProducts(serverItems);
+          }
+        } else {
+          setProducts(serverItems);
+        }
         const decoded = (data.vinInfo || null) as VinDecodeResult | null;
         if (isVinSearch) {
           setVinInfo(decoded);

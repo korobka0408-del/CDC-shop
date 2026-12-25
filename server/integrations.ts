@@ -658,10 +658,15 @@ export async function pushToStoreSheet(
       | 'order_created'
       | 'settings_updated'
       | 'saveSettings'
+      | 'saveWarehouse'
       | 'admin_account_updated'
       | 'test_ping';
     data: Record<string, unknown>;
     settings?: Record<string, unknown>;
+    items?: unknown[];
+    warehouseItems?: unknown[];
+    lastSync?: string;
+    warehouseLastSync?: string;
   },
   timeoutMs = 7000
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -833,6 +838,34 @@ export async function saveSettingsToStoreSheet(
   );
 }
 
+/**
+ * Persists the synced STO warehouse items array and timestamp to the store's Google Sheet Apps Script.
+ */
+export async function saveWarehouseToStoreSheet(
+  scriptUrl: string,
+  items: InventoryRecord[],
+  lastSync: string,
+  timeoutMs = 10000
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  return pushToStoreSheet(
+    scriptUrl,
+    {
+      action: 'saveWarehouse',
+      items,
+      warehouseItems: items,
+      lastSync,
+      warehouseLastSync: lastSync,
+      data: {
+        tab: 'Склад СТО',
+        items,
+        lastSync,
+        count: items.length,
+      },
+    },
+    timeoutMs
+  );
+}
+
 export interface SheetAdminAccountRow {
   id?: string;
   adminId?: string;
@@ -846,6 +879,8 @@ export interface SheetStoreData {
   storefront?: Record<string, unknown>;
   productPhotos?: Record<string, unknown>;
   warehousePhotos?: Record<string, unknown>;
+  warehouseItems?: InventoryRecord[];
+  warehouseLastSync?: string;
   adminAccounts: SheetAdminAccountRow[];
   markupPercent?: number;
   googleOAuthClientId?: string;
@@ -1046,6 +1081,57 @@ export async function fetchStoreSheetData(
       obj.telegramChatId
     );
 
+    const parseArrayField = (val: unknown): Array<Record<string, unknown>> | undefined => {
+      if (Array.isArray(val)) {
+        return val.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object');
+      }
+      if (typeof val === 'string' && val.trim().startsWith('[')) {
+        try {
+          const parsed = JSON.parse(val);
+          if (Array.isArray(parsed)) {
+            return parsed.filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object');
+          }
+        } catch {
+          return undefined;
+        }
+      }
+      return undefined;
+    };
+
+    const rawWarehouseList =
+      parseArrayField(settingsObj.warehouseItems) ||
+      parseArrayField(obj.warehouseItems) ||
+      parseArrayField(nestedData?.warehouseItems) ||
+      parseArrayField(settingsObj.warehouse) ||
+      parseArrayField(obj.warehouse) ||
+      parseArrayField(nestedData?.warehouse);
+
+    const warehouseItems: InventoryRecord[] | undefined = rawWarehouseList
+      ? rawWarehouseList
+          .map((row, idx): InventoryRecord | null => {
+            if (
+              typeof row.id === 'string' &&
+              typeof row.sku === 'string' &&
+              typeof row.title === 'string' &&
+              typeof row.stock === 'number' &&
+              row.source === 'Наш склад' &&
+              (typeof row.retailPrice === 'number' || typeof row.wholesalePrice === 'number')
+            ) {
+              return row as unknown as InventoryRecord;
+            }
+            return mapWarehouseItem(row, idx);
+          })
+          .filter((rec): rec is InventoryRecord => Boolean(rec && (rec.retailPrice ?? rec.wholesalePrice) > 0))
+      : undefined;
+
+    const warehouseLastSync = pickNonEmptyStr(
+      settingsObj.warehouseLastSync,
+      obj.warehouseLastSync,
+      nestedData?.warehouseLastSync,
+      settingsObj.lastSync,
+      obj.lastSync
+    );
+
     return {
       ok: true,
       data: {
@@ -1053,6 +1139,8 @@ export async function fetchStoreSheetData(
         storefront: storefrontObj,
         productPhotos: productPhotosObj,
         warehousePhotos: warehousePhotosObj,
+        warehouseItems: warehouseItems && warehouseItems.length > 0 ? warehouseItems : undefined,
+        warehouseLastSync,
         adminAccounts,
         markupPercent,
         googleOAuthClientId,

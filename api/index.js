@@ -1687,6 +1687,25 @@ async function saveSettingsToStoreSheet(scriptUrl, settings, timeoutMs = 7e3) {
     timeoutMs
   );
 }
+async function saveWarehouseToStoreSheet(scriptUrl, items, lastSync, timeoutMs = 1e4) {
+  return pushToStoreSheet(
+    scriptUrl,
+    {
+      action: "saveWarehouse",
+      items,
+      warehouseItems: items,
+      lastSync,
+      warehouseLastSync: lastSync,
+      data: {
+        tab: "\u0421\u043A\u043B\u0430\u0434 \u0421\u0422\u041E",
+        items,
+        lastSync,
+        count: items.length
+      }
+    },
+    timeoutMs
+  );
+}
 function parseAdminAccountRows(rawList) {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
   const accounts = [];
@@ -1811,6 +1830,36 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
       settingsObj.telegramChatId,
       obj.telegramChatId
     );
+    const parseArrayField = (val) => {
+      if (Array.isArray(val)) {
+        return val.filter((r) => Boolean(r) && typeof r === "object");
+      }
+      if (typeof val === "string" && val.trim().startsWith("[")) {
+        try {
+          const parsed = JSON.parse(val);
+          if (Array.isArray(parsed)) {
+            return parsed.filter((r) => Boolean(r) && typeof r === "object");
+          }
+        } catch {
+          return void 0;
+        }
+      }
+      return void 0;
+    };
+    const rawWarehouseList = parseArrayField(settingsObj.warehouseItems) || parseArrayField(obj.warehouseItems) || parseArrayField(nestedData?.warehouseItems) || parseArrayField(settingsObj.warehouse) || parseArrayField(obj.warehouse) || parseArrayField(nestedData?.warehouse);
+    const warehouseItems = rawWarehouseList ? rawWarehouseList.map((row, idx) => {
+      if (typeof row.id === "string" && typeof row.sku === "string" && typeof row.title === "string" && typeof row.stock === "number" && row.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" && (typeof row.retailPrice === "number" || typeof row.wholesalePrice === "number")) {
+        return row;
+      }
+      return mapWarehouseItem(row, idx);
+    }).filter((rec) => Boolean(rec && (rec.retailPrice ?? rec.wholesalePrice) > 0)) : void 0;
+    const warehouseLastSync = pickNonEmptyStr(
+      settingsObj.warehouseLastSync,
+      obj.warehouseLastSync,
+      nestedData?.warehouseLastSync,
+      settingsObj.lastSync,
+      obj.lastSync
+    );
     return {
       ok: true,
       data: {
@@ -1818,6 +1867,8 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
         storefront: storefrontObj,
         productPhotos: productPhotosObj,
         warehousePhotos: warehousePhotosObj,
+        warehouseItems: warehouseItems && warehouseItems.length > 0 ? warehouseItems : void 0,
+        warehouseLastSync,
         adminAccounts,
         markupPercent,
         googleOAuthClientId,
@@ -3788,6 +3839,17 @@ async function syncAdminAccountsFromSheetIfNeeded(force = false) {
     saveDb(db);
   }
 }
+function getSheetSafeWarehouseItems(items) {
+  const source = items ?? getDb().warehouseItems;
+  return source.map((rec) => {
+    const img = rec.image && rec.image.length <= 2e4 ? rec.image : void 0;
+    return img ? { ...rec, image: img } : { ...rec, image: void 0 };
+  });
+}
+function getPublicWarehouseProducts() {
+  const db = getDb();
+  return db.warehouseItems.filter((rec) => rec.stock > 0 && (rec.retailPrice ?? rec.wholesalePrice) > 0).map((rec) => toPublicProduct(rec, db.markupPercent));
+}
 function buildPersistedSettingsSnapshot(options) {
   const db = getDb();
   const safeLogo = db.storefront.logoUrl && db.storefront.logoUrl.length <= 45e3 ? db.storefront.logoUrl : "";
@@ -3821,6 +3883,15 @@ function buildPersistedSettingsSnapshot(options) {
     telegramChatId: db.telegramChatId || "",
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
+  if (options?.includeWarehouse) {
+    snapshot.warehouseScriptUrl = db.warehouseScriptUrl || "";
+    snapshot.warehouseLastSync = db.warehouseLastSync || null;
+    snapshot.warehouseItemCount = db.warehouseItems.length;
+    const safeItems = getSheetSafeWarehouseItems(db.warehouseItems);
+    if (safeItems.length > 0 && safeItems.length <= 200) {
+      snapshot.warehouseItems = safeItems;
+    }
+  }
   if (options?.includeAdminAccounts) {
     snapshot.adminAccounts = db.adminAccounts.map((a) => ({
       id: a.id,
@@ -3845,6 +3916,8 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
     storefront,
     productPhotos,
     warehousePhotos,
+    warehouseItems,
+    warehouseLastSync,
     adminAccounts,
     markupPercent,
     googleOAuthClientId,
@@ -3971,6 +4044,18 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
       match.login = row.login;
       match.passwordHash = row.passwordHash;
       if (row.displayName) match.displayName = row.displayName;
+      changed = true;
+    }
+  }
+  if (Array.isArray(warehouseItems) && warehouseItems.length > 0) {
+    const sheetTs = warehouseLastSync ? Date.parse(warehouseLastSync) : NaN;
+    const currentTs = db.warehouseLastSync ? Date.parse(db.warehouseLastSync) : NaN;
+    const sheetIsNewer = db.warehouseItems.length === 0 || Number.isFinite(sheetTs) && (!Number.isFinite(currentTs) || sheetTs > currentTs);
+    if (sheetIsNewer) {
+      db.warehouseItems = applyStoredPhotosToSyncedWarehouse(warehouseItems, db.warehousePhotos);
+      if (warehouseLastSync) {
+        db.warehouseLastSync = warehouseLastSync;
+      }
       changed = true;
     }
   }
@@ -5490,6 +5575,7 @@ async function handler(req, res) {
         categories: CATEGORIES,
         activeGroups: groups,
         warehouseTotalInStock: totalInStock,
+        warehouseLastSync: db.warehouseLastSync || null,
         productPhotos: getPublicProductPhotos(),
         googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
         laximoCatalogConfigured: Boolean(db.laximoApiUrl && db.laximoApiKey)
@@ -6062,11 +6148,34 @@ async function handler(req, res) {
           db.warehouseItems = applyStoredPhotosToSyncedWarehouse(items, db.warehousePhotos);
           db.warehouseLastSync = (/* @__PURE__ */ new Date()).toISOString();
           saveDb(db);
+          let sheetSaved = false;
+          if (db.storeSheetScriptUrl) {
+            const safeItems = getSheetSafeWarehouseItems(db.warehouseItems);
+            const snapshot = buildPersistedSettingsSnapshot({
+              includeAdminAccounts: false,
+              includeWarehouse: true
+            });
+            const [whRes] = await Promise.all([
+              saveWarehouseToStoreSheet(
+                db.storeSheetScriptUrl,
+                safeItems,
+                db.warehouseLastSync
+              ).catch(() => ({ ok: false })),
+              saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(() => ({
+                ok: false
+              }))
+            ]);
+            sheetSaved = whRes.ok;
+          }
           const inStockCount = db.warehouseItems.filter((i) => i.stock > 0).length;
           sendJson(res, 200, {
             syncedCount: db.warehouseItems.length,
             inStockCount,
-            message: `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E (\u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u043F\u0440\u0438\u043A\u0440\u0456\u043F\u043B\u0435\u043D\u0456 \u0444\u043E\u0442\u043E)`,
+            warehouseLastSync: db.warehouseLastSync,
+            sheetSaved,
+            warehouseItems: getAdminWarehouseItems(),
+            publicWarehouseItems: getPublicWarehouseProducts(),
+            message: sheetSaved ? `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E \u0442\u0430 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u0432 Google \u0422\u0430\u0431\u043B\u0438\u0446\u0456 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443` : `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E (\u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u043F\u0440\u0438\u043A\u0440\u0456\u043F\u043B\u0435\u043D\u0456 \u0444\u043E\u0442\u043E)`,
             settings: getAdminSettingsResponse(admin.id)
           });
         } catch {
@@ -6077,7 +6186,13 @@ async function handler(req, res) {
         return;
       }
       if (method === "GET" && pathname === "/api/admin/warehouse-items") {
-        sendJson(res, 200, { items: getAdminWarehouseItems(), productPhotos: getPublicProductPhotos() });
+        await syncStoreSettingsFromSheetIfNeeded(false).catch(() => {
+        });
+        sendJson(res, 200, {
+          items: getAdminWarehouseItems(),
+          warehouseLastSync: getDb().warehouseLastSync || null,
+          productPhotos: getPublicProductPhotos()
+        });
         return;
       }
       if (method === "PUT" && pathname === "/api/admin/warehouse-photo") {
