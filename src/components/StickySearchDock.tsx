@@ -15,6 +15,7 @@ import { SearchHistoryDropdown } from './SearchHistoryDropdown';
 export type StickySearchMode = 'article' | 'vin' | 'car' | null;
 
 interface StickySearchDockProps {
+  visible: boolean;
   activeMode: StickySearchMode;
   onChangeMode: (mode: StickySearchMode) => void;
   searchHistory: string[];
@@ -31,6 +32,7 @@ interface StickySearchDockProps {
 }
 
 export function StickySearchDock({
+  visible,
   activeMode,
   onChangeMode,
   searchHistory,
@@ -203,104 +205,124 @@ export function StickySearchDock({
       : `${modeBtnBase} bg-[#F8FAFC] text-[#1E293B] border-[#E2E6EC] hover:bg-[#EFF6FF] hover:border-[#93C5FD] hover:text-[#1D4ED8]`;
 
   return (
-    <div ref={dockRef} className="relative border-t border-[#F1F5F9]">
-      {/* Compact 3-button row inside sticky header */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2">
-        <div className="flex items-center gap-1.5 sm:gap-2.5">
-          <button
-            type="button"
-            onClick={() => toggleMode('article')}
-            aria-expanded={activeMode === 'article'}
-            className={modeBtnClass('article')}
-          >
-            <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="truncate hidden sm:inline">За артикулом / назвою</span>
-            <span className="truncate sm:hidden">Артикул / назва</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 hidden sm:inline ${
-                activeMode === 'article' ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleMode('vin')}
-            aria-expanded={activeMode === 'vin'}
-            className={modeBtnClass('vin')}
-          >
-            <IdCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="truncate hidden sm:inline">За VIN-кодом</span>
-            <span className="truncate sm:hidden">За VIN</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 hidden sm:inline ${
-                activeMode === 'vin' ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => toggleMode('car')}
-            aria-expanded={activeMode === 'car'}
-            className={modeBtnClass('car')}
-          >
-            <Car className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="truncate">За авто</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 hidden sm:inline ${
-                activeMode === 'car' ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-        </div>
-
-        {/* Selected Car compact strip */}
-        {selectedCar && (
-          <div className="mt-1.5 flex items-center justify-between gap-2 px-3 py-1.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                onChangeMode('car');
-                setShowHistory(false);
-              }}
-              className="inline-flex items-center gap-1.5 text-[#1E3A8A] font-semibold min-w-0 truncate cursor-pointer hover:underline"
-            >
-              <Car className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
-              <span className="truncate">
-                Обране авто: {formatSelectedCarLabel(selectedCar)}
-              </span>
-            </button>
-            <div className="flex items-center gap-1.5 shrink-0">
+    <div
+      ref={dockRef}
+      className={`relative transition-[border-color] duration-300 ${
+        visible ? 'border-t border-[#F1F5F9]' : 'border-t border-transparent'
+      }`}
+    >
+      {/* Smoothly collapsible 3-button row + selected car strip inside sticky header */}
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-300 ease-in-out ${
+          visible ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+        }`}
+        aria-hidden={!visible}
+      >
+        <div className="overflow-hidden">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2">
+            <div className="flex items-center gap-1.5 sm:gap-2.5">
               <button
                 type="button"
-                onClick={() => {
-                  onChangeMode('car');
-                  setShowHistory(false);
-                }}
-                aria-expanded={activeMode === 'car'}
-                className="px-2.5 py-1 text-[11px] sm:text-xs font-semibold text-[#1D4ED8] bg-white hover:bg-[#DBEAFE] border border-[#93C5FD] rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                tabIndex={visible ? 0 : -1}
+                onClick={() => toggleMode('article')}
+                aria-expanded={activeMode === 'article'}
+                className={modeBtnClass('article')}
               >
-                Змінити авто
+                <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="truncate hidden sm:inline">За артикулом / назвою</span>
+                <span className="truncate sm:hidden">Артикул / назва</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 hidden sm:inline ${
+                    activeMode === 'article' ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
+
               <button
                 type="button"
-                onClick={onClearCar}
-                aria-label="Скинути обране авто"
-                title="Скинути обране авто"
-                className="p-1 text-[#1D4ED8] hover:text-[#DC2626] hover:bg-white rounded-md transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                tabIndex={visible ? 0 : -1}
+                onClick={() => toggleMode('vin')}
+                aria-expanded={activeMode === 'vin'}
+                className={modeBtnClass('vin')}
               >
-                <X className="w-3.5 h-3.5" />
+                <IdCard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="truncate hidden sm:inline">За VIN-кодом</span>
+                <span className="truncate sm:hidden">За VIN</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 hidden sm:inline ${
+                    activeMode === 'vin' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <button
+                type="button"
+                tabIndex={visible ? 0 : -1}
+                onClick={() => toggleMode('car')}
+                aria-expanded={activeMode === 'car'}
+                className={modeBtnClass('car')}
+              >
+                <Car className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <span className="truncate">За авто</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 hidden sm:inline ${
+                    activeMode === 'car' ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
             </div>
+
+            {/* Selected Car compact strip */}
+            {selectedCar && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 px-3 py-1.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-xs">
+                <button
+                  type="button"
+                  tabIndex={visible ? 0 : -1}
+                  onClick={() => {
+                    onChangeMode('car');
+                    setShowHistory(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-[#1E3A8A] font-semibold min-w-0 truncate cursor-pointer hover:underline"
+                >
+                  <Car className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                  <span className="truncate">
+                    Обране авто: {formatSelectedCarLabel(selectedCar)}
+                  </span>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    tabIndex={visible ? 0 : -1}
+                    onClick={() => {
+                      onChangeMode('car');
+                      setShowHistory(false);
+                    }}
+                    aria-expanded={activeMode === 'car'}
+                    className="px-2.5 py-1 text-[11px] sm:text-xs font-semibold text-[#1D4ED8] bg-white hover:bg-[#DBEAFE] border border-[#93C5FD] rounded-md transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                  >
+                    Змінити авто
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={visible ? 0 : -1}
+                    onClick={onClearCar}
+                    aria-label="Скинути обране авто"
+                    title="Скинути обране авто"
+                    className="p-1 text-[#1D4ED8] hover:text-[#DC2626] hover:bg-white rounded-md transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* Smooth dropdown panel container anchored right underneath the 3 buttons */}
       <div
-        className={`absolute left-0 right-0 top-full bg-white border-b border-[#CBD5E1] shadow-xl transition-all duration-200 origin-top ${
-          activeMode
+        className={`absolute left-0 right-0 top-full z-20 bg-white border-b border-[#CBD5E1] shadow-xl transition-all duration-200 origin-top ${
+          activeMode && visible
             ? 'opacity-100 translate-y-0 pointer-events-auto visible'
             : 'opacity-0 -translate-y-2 pointer-events-none invisible'
         }`}

@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight,
   Car,
   Check,
   CreditCard,
@@ -126,7 +125,6 @@ export function StorefrontView({
   const [vinDraft, setVinDraft] = useState('');
   const resultsRef = useRef<HTMLElement>(null);
   const heroSearchWrapRef = useRef<HTMLDivElement>(null);
-  const catalogSearchWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setFooterLogoFailed(false);
@@ -145,13 +143,6 @@ export function StorefrontView({
         openHistorySlot === 'hero' &&
         heroSearchWrapRef.current &&
         !heroSearchWrapRef.current.contains(target)
-      ) {
-        setOpenHistorySlot(null);
-      }
-      if (
-        openHistorySlot === 'catalog' &&
-        catalogSearchWrapRef.current &&
-        !catalogSearchWrapRef.current.contains(target)
       ) {
         setOpenHistorySlot(null);
       }
@@ -297,7 +288,7 @@ export function StorefrontView({
   return (
     <div className="min-h-screen flex flex-col">
       {/* 1. Hero + Omnibox Search */}
-      <section className="relative bg-[#151921] text-white">
+      <section id="hero-banner" className="relative bg-[#151921] text-white">
         <div className="absolute inset-0 overflow-hidden pointer-events-none">
           {!heroImgError && (
             <img
@@ -490,142 +481,12 @@ export function StorefrontView({
         </div>
       </section>
 
-      {/* 2. Dynamic In-Stock Categories Catalog (strictly non-empty groups from STO warehouse) */}
-      {activeGroups.length > 0 && (
-        <section id="categories" className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-10">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-7">
-            <div>
-              <h2 className="text-2xl sm:text-3xl font-bold text-[#111827] tracking-tight">
-                Категорії в наявності на складі
-              </h2>
-              <p className="mt-1 text-sm text-[#5B6472]">
-                Показані лише розділи з актуальними товарами в наявності. Будь-яку іншу деталь знайдете через пошук за артикулом або VIN вище.
-              </p>
-            </div>
-            {(selectedGroup !== 'all' || selectedCategory !== 'all' || searchQuery) && (
-              <button
-                type="button"
-                onClick={handleClearFilters}
-                className="text-sm font-medium text-[#1D4ED8] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer self-start sm:self-auto"
-              >
-                Показати всі позиції
-              </button>
-            )}
-          </div>
-
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-2 ${
-              activeGroups.length >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
-            } gap-5`}
-          >
-            {activeGroups.map((group) => {
-              const isActive = selectedGroup === group.id;
-              return (
-                <button
-                  key={group.id}
-                  type="button"
-                  onClick={() => handleGroupPick(group)}
-                  className={`group text-left bg-white rounded-xl border transition-all duration-200 overflow-hidden flex flex-col cursor-pointer hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] ${
-                    isActive ? 'border-[#1D4ED8] ring-1 ring-[#1D4ED8]' : 'border-[#E2E6EC]'
-                  }`}
-                >
-                  <div className="aspect-[4/3] bg-[#EAEFF4] overflow-hidden">
-                    <ProductVisual
-                      image={group.image}
-                      categoryId={group.categoryId}
-                      alt={group.label}
-                      isCategoryCard
-                      className="group-hover:scale-[1.03] transition-transform duration-300"
-                    />
-                  </div>
-                  <div className="p-4 flex-1 flex flex-col">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-sm sm:text-base font-bold text-[#111827] leading-snug group-hover:text-[#1D4ED8] transition-colors">
-                        {group.label}
-                      </h3>
-                      <ArrowRight className="w-4 h-4 text-[#94A3B8] group-hover:text-[#1D4ED8] group-hover:translate-x-0.5 transition-all shrink-0 mt-0.5" />
-                    </div>
-                    <p className="mt-1.5 text-xs text-[#5B6472] leading-relaxed">{group.examples}</p>
-                    <p className="mt-auto pt-2.5 text-xs font-semibold text-[#15803D] tabular-nums">
-                      В наявності: {group.count} поз.
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 3. Catalog / Search Results */}
+      {/* 2. Catalog / Search Results */}
       <section
         id="catalog"
         ref={resultsRef}
-        className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-16 scroll-mt-44"
+        className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-16 scroll-mt-44"
       >
-        {/* Always-visible active search bar at top of results section */}
-        <div ref={catalogSearchWrapRef} className="relative mb-5">
-          <form
-            onSubmit={handleSearchSubmit}
-            className="bg-white border border-[#CBD5E1] rounded-xl p-1.5 shadow-sm flex flex-col sm:flex-row gap-1.5"
-            role="search"
-            aria-label="Пошук у результатах каталогу"
-          >
-            <div className="relative flex-1 flex items-center">
-              <Search className="w-4 h-4 text-[#64748B] ml-3 shrink-0 pointer-events-none" />
-              <input
-                type="text"
-                value={searchInput}
-                onFocus={() => {
-                  if (!searchInput.trim() && searchHistory.length > 0) {
-                    setOpenHistorySlot('catalog');
-                  }
-                }}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSearchInput(val);
-                  if (!val.trim() && searchHistory.length > 0) {
-                    setOpenHistorySlot('catalog');
-                  } else {
-                    setOpenHistorySlot(null);
-                  }
-                }}
-                placeholder="Пошук за OEM-артикулом, назвою деталі або VIN-кодом"
-                aria-label="Пошук за OEM-артикулом, назвою деталі або VIN-кодом"
-                className="w-full py-2.5 pl-2.5 pr-9 text-sm text-[#111827] placeholder:text-[#64748B] bg-transparent focus:outline-none"
-              />
-              {searchInput && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchInput('');
-                    if (searchHistory.length > 0) setOpenHistorySlot('catalog');
-                  }}
-                  aria-label="Очистити поле введення"
-                  className="absolute right-2 p-1 text-[#64748B] hover:text-[#111827] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-            <button
-              type="submit"
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
-            >
-              Знайти
-            </button>
-          </form>
-
-          {openHistorySlot === 'catalog' && !searchInput.trim() && (
-            <SearchHistoryDropdown
-              items={searchHistory}
-              onSelect={handleHistorySelect}
-              onRemoveItem={handleRemoveHistoryItem}
-              onClearAll={handleClearHistory}
-            />
-          )}
-        </div>
-
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-[#E2E6EC]">
           <div>
             <h2 className="text-xl sm:text-2xl font-bold text-[#111827] tracking-tight">

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Car,
   ChevronDown,
+  ChevronUp,
   Clock,
   LogOut,
   Menu,
@@ -77,11 +78,71 @@ export function Header({
 }: HeaderProps) {
   const [logoFailed, setLogoFailed] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [pastHero, setPastHero] = useState(false);
+  const [isMiniMode, setIsMiniMode] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setLogoFailed(false);
   }, [storefront.logoUrl]);
+
+  // Track whether the main dark hero banner has scrolled past the top of the viewport
+  useEffect(() => {
+    if (isAdminRoute) {
+      setPastHero(false);
+      setIsMiniMode(false);
+      return;
+    }
+
+    let rafId = 0;
+    const evaluateHeroScroll = () => {
+      rafId = 0;
+      const heroEl = document.getElementById('hero-banner');
+      if (!heroEl) {
+        setPastHero(false);
+        setIsMiniMode(false);
+        return;
+      }
+      const rect = heroEl.getBoundingClientRect();
+      setPastHero((prev) => {
+        // Hysteresis prevents flicker at the boundary as the sticky dock expands/collapses
+        const next = prev ? rect.bottom <= 128 : rect.bottom <= 88;
+        if (!next) {
+          setIsMiniMode(false);
+        }
+        return next;
+      });
+    };
+
+    const onScrollOrResize = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(evaluateHeroScroll);
+      }
+    };
+
+    evaluateHeroScroll();
+    window.addEventListener('scroll', onScrollOrResize, { passive: true });
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+    };
+  }, [isAdminRoute]);
+
+  const effectiveMiniMode = !isAdminRoute && pastHero && isMiniMode;
+  const showSearchDock = !isAdminRoute && ((pastHero && !isMiniMode) || Boolean(activeSearchMode));
+  const showToggleTab = !isAdminRoute && pastHero && !activeSearchMode;
+
+  const handleToggleMiniMode = () => {
+    setIsMiniMode((prev) => {
+      const next = !prev;
+      if (next && activeSearchMode) {
+        onChangeSearchMode(null);
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -107,22 +168,43 @@ export function Header({
   };
 
   return (
-    <div className="sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-[#E2E6EC] shadow-sm">
-      {/* Live 16:00 shipping cutoff strip */}
+    <div className="sticky top-0 z-50 bg-white/95 backdrop-blur border-b border-[#E2E6EC] shadow-sm transition-all duration-300">
+      {/* Live 16:00 shipping cutoff strip (smoothly hides in mini-mode) */}
       {!isAdminRoute && (
-        <div className="min-h-7 py-1 px-4 flex items-center justify-center gap-2 text-[11px] sm:text-xs font-medium bg-[#12161C] text-[#E2E8F0] text-center">
-          <Clock className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" />
-          <span>{cutoff.headerLabel}</span>
+        <div
+          className={`grid transition-[grid-template-rows,opacity] duration-300 ease-in-out ${
+            effectiveMiniMode ? 'grid-rows-[0fr] opacity-0 pointer-events-none' : 'grid-rows-[1fr] opacity-100'
+          }`}
+          aria-hidden={effectiveMiniMode}
+        >
+          <div className="overflow-hidden">
+            <div className="min-h-7 py-1 px-4 flex items-center justify-center gap-2 text-[11px] sm:text-xs font-medium bg-[#12161C] text-[#E2E8F0] text-center">
+              <Clock className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" />
+              <span>{cutoff.headerLabel}</span>
+            </div>
+          </div>
         </div>
       )}
 
       <header>
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
-          {/* Left Zone: ☰ menu trigger + emblem + single-line store name */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+        <div
+          className={`max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 transition-[height] duration-300 ease-in-out ${
+            effectiveMiniMode ? 'h-12 sm:h-13' : 'h-14 sm:h-16'
+          }`}
+        >
+          {/* Left Zone: ☰ menu trigger + emblem + single-line store name (smoothly hides in mini-mode) */}
+          <div
+            aria-hidden={effectiveMiniMode}
+            className={`flex items-center gap-2 sm:gap-3 min-w-0 transition-all duration-300 ease-in-out ${
+              effectiveMiniMode
+                ? 'max-w-0 opacity-0 pointer-events-none overflow-hidden -translate-x-2'
+                : 'max-w-[70%] opacity-100 shrink translate-x-0'
+            }`}
+          >
             <div className="relative group shrink-0">
               <button
                 type="button"
+                tabIndex={effectiveMiniMode ? -1 : 0}
                 onClick={onOpenCatalog}
                 aria-label="Каталог запчастин"
                 title="Каталог запчастин"
@@ -140,6 +222,7 @@ export function Header({
 
             <a
               href="/"
+              tabIndex={effectiveMiniMode ? -1 : 0}
               onClick={(e) => {
                 e.preventDefault();
                 onNavigateHome();
@@ -164,16 +247,22 @@ export function Header({
             </a>
           </div>
 
-          {/* Right Zone: Strictly 3 key buttons on storefront */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Right Zone: Strictly 3 key buttons on storefront (Auto-electrician hides in mini-mode) */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 ml-auto">
             {!isAdminRoute ? (
               <>
                 {/* 1. Auto-electrician / Diagnostician Booking (Cherkasy) */}
                 <button
                   type="button"
+                  tabIndex={effectiveMiniMode ? -1 : 0}
+                  aria-hidden={effectiveMiniMode}
                   onClick={onOpenStoBooking}
                   title="Записатися до автоелектрика/діагноста (м. Черкаси)"
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] min-h-[38px] sm:min-h-[40px]"
+                  className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] active:scale-[0.99] rounded-lg transition-all duration-300 ease-in-out whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] ${
+                    effectiveMiniMode
+                      ? 'max-w-0 px-0 py-0 opacity-0 pointer-events-none overflow-hidden border-0'
+                      : 'max-w-[420px] px-2.5 sm:px-3.5 py-2 opacity-100 min-h-[38px] sm:min-h-[40px]'
+                  }`}
                 >
                   <Zap className="w-4 h-4 text-[#1D4ED8] shrink-0" />
                   <span className="hidden lg:inline">Записатися до автоелектрика/діагноста (м. Черкаси)</span>
@@ -301,6 +390,7 @@ export function Header({
 
       {!isAdminRoute && (
         <StickySearchDock
+          visible={showSearchDock}
           activeMode={activeSearchMode}
           onChangeMode={onChangeSearchMode}
           searchHistory={searchHistory}
@@ -315,6 +405,30 @@ export function Header({
           onClearCar={onClearCar}
           stickyVinInputRef={stickyVinInputRef}
         />
+      )}
+
+      {/* Centered white semicircular mini-mode toggle tab (only when scrolled past dark hero banner) */}
+      {!isAdminRoute && (
+        <button
+          type="button"
+          onClick={handleToggleMiniMode}
+          tabIndex={showToggleTab ? 0 : -1}
+          aria-expanded={!effectiveMiniMode}
+          aria-hidden={!showToggleTab}
+          aria-label={effectiveMiniMode ? 'Розгорнути повну шапку з пошуком' : 'Згорнути шапку до міні-режиму'}
+          title={effectiveMiniMode ? 'Розгорнути повну шапку з пошуком' : 'Згорнути шапку до міні-режиму'}
+          className={`absolute left-1/2 -translate-x-1/2 top-full z-10 inline-flex items-center justify-center w-12 h-5 bg-white/95 backdrop-blur border-x border-b border-[#E2E6EC] rounded-b-full shadow-sm text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#F8FAFC] transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] ${
+            showToggleTab
+              ? 'opacity-100 translate-y-0 pointer-events-auto'
+              : 'opacity-0 -translate-y-1 pointer-events-none'
+          }`}
+        >
+          {effectiveMiniMode ? (
+            <ChevronDown className="w-4 h-4" />
+          ) : (
+            <ChevronUp className="w-4 h-4" />
+          )}
+        </button>
       )}
     </div>
   );
