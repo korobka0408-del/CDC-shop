@@ -323,20 +323,24 @@ export function VinCatalogWorkspace({
         <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2.5 sm:gap-2 pt-2.5 sm:pt-0 border-t sm:border-t-0 border-[#F1F5F9] shrink-0">
           <div className="text-left sm:text-right">
             {discount.hasDiscount && (
-              <div className="flex items-center sm:justify-end gap-1.5 mb-0.5">
+              <div className="flex flex-wrap items-center sm:justify-end gap-1.5 mb-0.5">
+                {discount.percent > 0 && (
+                  <span className="bg-red-600 text-white text-[11px] font-bold px-1.5 py-0.5 rounded leading-none tabular-nums">
+                    -{discount.percent}%{discount.title ? ` · ${discount.title}` : ''}
+                  </span>
+                )}
                 {discount.oldPrice > 0 && (
                   <span className="line-through text-slate-400 text-xs tabular-nums">
                     {formatPriceUAH(discount.oldPrice)}
                   </span>
                 )}
-                {discount.percent > 0 && (
-                  <span className="bg-red-600 text-white text-[11px] font-bold px-1.5 py-0.5 rounded leading-none tabular-nums">
-                    -{discount.percent}%
-                  </span>
-                )}
               </div>
             )}
-            <span className="block text-lg sm:text-xl font-bold text-[#111827] tabular-nums leading-tight">
+            <span
+              className={`block text-lg sm:text-xl font-bold tabular-nums leading-tight ${
+                discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
+              }`}
+            >
               {formatPriceUAH(product.price)}
             </span>
           </div>

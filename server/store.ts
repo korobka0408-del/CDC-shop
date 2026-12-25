@@ -1311,7 +1311,7 @@ export function getCustomerProfilePublic(record: CustomerRecord): CustomerProfil
 
 export function calculateRetailPrice(rec: InventoryRecord, markupPercent: number): number {
   if (rec.source === 'Наш склад') {
-    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice);
+    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice * 100) / 100;
     return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
   }
   return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
@@ -1395,7 +1395,9 @@ export function getAdminWarehouseItems(): AdminWarehouseItem[] {
     const customPhotoUrl = entry.found ? entry.value : '';
     const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || '';
     const baseSalePrice =
-      rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
+      rec.baseSalePrice && rec.baseSalePrice > price
+        ? Math.round(rec.baseSalePrice * 100) / 100
+        : rec.baseSalePrice;
     const discountPercent =
       rec.discountPercent && rec.discountPercent > 0
         ? Math.round(rec.discountPercent)
@@ -1517,7 +1519,9 @@ function toPublicProduct(rec: InventoryRecord, markupPercent: number): PublicPro
   const label = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
   const price = calculateRetailPrice(rec, markupPercent);
   const baseSalePrice =
-    rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
+    rec.baseSalePrice && rec.baseSalePrice > price
+      ? Math.round(rec.baseSalePrice * 100) / 100
+      : rec.baseSalePrice;
   const discountPercent =
     rec.discountPercent && rec.discountPercent > 0
       ? Math.round(rec.discountPercent)
@@ -2043,8 +2047,8 @@ export async function createOrder(
       source: rec.source,
       deliveryLabel,
     });
-    totalRetail += retailPrice * qty;
-    totalWholesale += rec.wholesalePrice * qty;
+    totalRetail = Math.round((totalRetail + retailPrice * qty) * 100) / 100;
+    totalWholesale = Math.round((totalWholesale + rec.wholesalePrice * qty) * 100) / 100;
   }
 
   if (totalRetail < MIN_ORDER_AMOUNT) {

@@ -73,7 +73,12 @@ var CATEGORY_MAP = CATEGORIES.reduce(
   {}
 );
 function formatPriceUAH(amount) {
-  return `${Math.round(amount).toLocaleString("uk-UA")} \u20B4`;
+  const rounded = Math.round((Number(amount) || 0) * 100) / 100;
+  const hasFraction = Math.abs(rounded - Math.round(rounded)) > 1e-3;
+  return `${rounded.toLocaleString("uk-UA", {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: hasFraction ? 2 : 0
+  })} \u20B4`;
 }
 
 // src/utils/dynamicCatalog.ts
@@ -302,6 +307,203 @@ function buildDynamicCatalogGroups(items) {
 
 // server/integrations.ts
 import net from "node:net";
+
+// src/utils/warehouseMapping.ts
+function roundMoney(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) / 100;
+}
+function parseMoneyValue(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") {
+    const normalized = raw.replace(/[\s\u00A0]+/g, "").replace(",", ".").replace(/[^\d.-]/g, "");
+    const parsed = Number.parseFloat(normalized);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+function normalizeKey(key) {
+  return key.toLowerCase().replace(/[\s_\-.]+/g, "").trim();
+}
+function isBarcodeKey(normalizedKey) {
+  return normalizedKey.includes("barcode") || normalizedKey.includes("\u0448\u0442\u0440\u0438\u0445") || normalizedKey === "ean" || normalizedKey === "ean13" || normalizedKey === "gtin" || normalizedKey === "upc";
+}
+function readStringValue(val) {
+  if (typeof val === "string") return val.trim();
+  if (typeof val === "number" && Number.isFinite(val)) return String(val).trim();
+  return "";
+}
+function pickExactValues(row, wantedKeys) {
+  const entries = Object.entries(row).map(([k, v]) => [normalizeKey(k), v]);
+  const results = [];
+  for (const wanted of wantedKeys) {
+    const target = normalizeKey(wanted);
+    for (const [normKey, val] of entries) {
+      if (normKey === target) {
+        const str = readStringValue(val);
+        if (str) results.push(str);
+      }
+    }
+  }
+  return results;
+}
+function pickExactFirstString(row, wantedKeys) {
+  return pickExactValues(row, wantedKeys)[0] || "";
+}
+function pickExactFirstNumber(row, wantedKeys) {
+  const entries = Object.entries(row).map(([k, v]) => [normalizeKey(k), v]);
+  for (const wanted of wantedKeys) {
+    const target = normalizeKey(wanted);
+    const hit = entries.find(([normKey]) => normKey === target);
+    if (hit) {
+      const val = parseMoneyValue(hit[1]);
+      if (val > 0) return val;
+    }
+  }
+  return 0;
+}
+function isWorkingBarcode(raw) {
+  const digits = raw.replace(/\s+/g, "");
+  return /^20\d{11}$/.test(digits);
+}
+var ARTICLE_PRIORITY_KEYS = [
+  "sku",
+  "article",
+  "articlenumber",
+  "vendorcode",
+  "partnumber",
+  "code",
+  "productcode",
+  "itemcode",
+  "kod",
+  "\u0430\u0440\u0442\u0438\u043A\u0443\u043B",
+  "\u043A\u043E\u0434\u0442\u043E\u0432\u0430\u0440\u0443",
+  "\u043A\u043E\u0434"
+];
+var BARCODE_FALLBACK_KEYS = [
+  "factorybarcode",
+  "barcode",
+  "workingbarcode",
+  "ean",
+  "ean13",
+  "\u0437\u0430\u0432\u043E\u0434\u0441\u044C\u043A\u0438\u0439\u0448\u0442\u0440\u0438\u0445\u043A\u043E\u0434",
+  "\u0440\u043E\u0431\u043E\u0447\u0438\u0439\u0448\u0442\u0440\u0438\u0445\u043A\u043E\u0434",
+  "\u0448\u0442\u0440\u0438\u0445\u043A\u043E\u0434"
+];
+function extractWarehouseSku(item, idx) {
+  const rawId = readStringValue(item.id);
+  const articleCandidates = pickExactValues(item, ARTICLE_PRIORITY_KEYS);
+  const entries = Object.entries(item).map(([k, v]) => [normalizeKey(k), v]);
+  for (const [normKey, val] of entries) {
+    if (isBarcodeKey(normKey)) continue;
+    if (normKey.includes("\u0430\u0440\u0442\u0438\u043A\u0443\u043B") || normKey.includes("article") || normKey.includes("\u043A\u043E\u0434\u0442\u043E\u0432\u0430\u0440\u0443")) {
+      const str = readStringValue(val);
+      if (str && !articleCandidates.includes(str)) articleCandidates.push(str);
+    }
+  }
+  const oemCandidates = pickExactValues(item, ["oem", "\u043E\u0435\u043C", "original", "oemnumber"]);
+  const barcodeCandidates = pickExactValues(item, BARCODE_FALLBACK_KEYS);
+  const preferredArticle = articleCandidates.find((c) => !isWorkingBarcode(c)) || oemCandidates.find((c) => !isWorkingBarcode(c)) || articleCandidates[0] || oemCandidates[0] || barcodeCandidates[0] || rawId || `CDC-${idx + 1}`;
+  const cleanSku = preferredArticle.toUpperCase().replace(/\s+/g, "");
+  const preferredOem = oemCandidates[0] || cleanSku;
+  const cleanOem = preferredOem.toUpperCase().replace(/\s+/g, "");
+  return { rawId, cleanSku, cleanOem };
+}
+var DISCOUNT_PERCENT_KEYS = [
+  "discountPercent",
+  "discount",
+  "promoPercent",
+  "discountRate",
+  "discountValue",
+  "\u0437\u043D\u0438\u0436\u043A\u0430",
+  "\u0432\u0456\u0434\u0441\u043E\u0442\u043E\u043A\u0437\u043D\u0438\u0436\u043A\u0438",
+  "\u043F\u0440\u043E\u0446\u0435\u043D\u0442\u0441\u043A\u0438\u0434\u043A\u0438"
+];
+var DISCOUNT_TITLE_KEYS = [
+  "discountTitle",
+  "discountName",
+  "promoTitle",
+  "promoLabel",
+  "promoName",
+  "promotionTitle",
+  "promotion",
+  "\u0430\u043A\u0446\u0456\u044F",
+  "\u043D\u0430\u0437\u0432\u0430\u0430\u043A\u0446\u0456\u0457",
+  "\u043D\u0430\u0437\u0432\u0430\u0437\u043D\u0438\u0436\u043A\u0438"
+];
+var EXPLICIT_BASE_PRICE_KEYS = [
+  "baseSalePrice",
+  "basePrice",
+  "oldPrice",
+  "regularPrice",
+  "originalPrice",
+  "\u0431\u0430\u0437\u043E\u0432\u0430\u0446\u0456\u043D\u0430",
+  "\u0441\u0442\u0430\u0440\u0430\u0446\u0456\u043D\u0430",
+  "\u0446\u0456\u043D\u0430\u0431\u0435\u0437\u0437\u043D\u0438\u0436\u043A\u0438"
+];
+var GENERIC_PRICE_KEYS = ["price", "\u0446\u0456\u043D\u0430", "retailPrice", "\u0440\u043E\u0437\u0434\u0440\u0456\u0431"];
+var EXPLICIT_DISCOUNTED_PRICE_KEYS = [
+  "finalPrice",
+  "discountedPrice",
+  "promoPrice",
+  "newPrice",
+  "\u0430\u043A\u0446\u0456\u0439\u043D\u0430\u0446\u0456\u043D\u0430",
+  "\u0446\u0456\u043D\u0430\u0437\u0456\u0437\u043D\u0438\u0436\u043A\u043E\u044E",
+  "\u0444\u0456\u043D\u0430\u043B\u044C\u043D\u0430\u0446\u0456\u043D\u0430"
+];
+var SALE_PRICE_KEYS = ["salePrice", "saleprice"];
+function resolveWarehousePricing(item) {
+  let rawDiscountPercent = 0;
+  for (const key of DISCOUNT_PERCENT_KEYS) {
+    const rawStr = pickExactFirstString(item, [key]);
+    if (!rawStr) continue;
+    if (!/\d/.test(rawStr)) continue;
+    const parsed = Math.abs(parseMoneyValue(rawStr));
+    if (parsed > 0 && parsed < 100) {
+      rawDiscountPercent = parsed;
+      break;
+    }
+  }
+  let rawDiscountTitle = pickExactFirstString(item, DISCOUNT_TITLE_KEYS);
+  if (!rawDiscountTitle) {
+    const fallbackDiscountField = pickExactFirstString(item, ["discount"]);
+    if (fallbackDiscountField && !/\d/.test(fallbackDiscountField)) {
+      rawDiscountTitle = fallbackDiscountField;
+    }
+  }
+  const explicitBase = pickExactFirstNumber(item, EXPLICIT_BASE_PRICE_KEYS);
+  const genericPrice = pickExactFirstNumber(item, GENERIC_PRICE_KEYS);
+  const explicitDiscounted = pickExactFirstNumber(item, EXPLICIT_DISCOUNTED_PRICE_KEYS);
+  const salePriceVal = pickExactFirstNumber(item, SALE_PRICE_KEYS);
+  const baseCandidate = explicitBase > 0 ? explicitBase : genericPrice;
+  const saleCandidate = explicitDiscounted > 0 ? explicitDiscounted : salePriceVal;
+  let retailPrice = 0;
+  let baseSalePrice;
+  let discountPercent;
+  if (baseCandidate > 0 && saleCandidate > 0 && saleCandidate < baseCandidate - 9e-3) {
+    baseSalePrice = roundMoney(baseCandidate);
+    retailPrice = roundMoney(saleCandidate);
+    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : Math.round((baseSalePrice - retailPrice) / baseSalePrice * 100);
+  } else if (baseCandidate > 0 && rawDiscountPercent > 0 && rawDiscountPercent < 100) {
+    baseSalePrice = roundMoney(baseCandidate);
+    retailPrice = roundMoney(baseCandidate * (1 - rawDiscountPercent / 100));
+    discountPercent = Math.round(rawDiscountPercent);
+  } else if (saleCandidate > 0) {
+    retailPrice = roundMoney(saleCandidate);
+    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : void 0;
+  } else if (baseCandidate > 0) {
+    retailPrice = roundMoney(baseCandidate);
+    discountPercent = rawDiscountPercent > 0 ? Math.round(rawDiscountPercent) : void 0;
+  }
+  const hasDiscount = Boolean(discountPercent && discountPercent > 0) || Boolean(baseSalePrice && retailPrice > 0 && baseSalePrice > retailPrice);
+  return {
+    retailPrice: Math.max(0, retailPrice),
+    baseSalePrice: hasDiscount && baseSalePrice && baseSalePrice > retailPrice ? baseSalePrice : void 0,
+    discountPercent: hasDiscount ? discountPercent : void 0,
+    discountTitle: hasDiscount && rawDiscountTitle ? rawDiscountTitle : void 0
+  };
+}
 
 // server/searchQuery.ts
 var CYRILLIC_RE = /[а-яіїєґёыэъ]/i;
@@ -1294,11 +1496,10 @@ function mapExternalRow(row, source, defaultMinDays, defaultMaxDays, idx) {
   };
 }
 function mapWarehouseItem(item, idx) {
-  const rawSku = typeof item.sku === "string" || typeof item.sku === "number" ? String(item.sku).trim() : "";
-  const rawId = typeof item.id === "string" || typeof item.id === "number" ? String(item.id).trim() : "";
-  const skuSource = rawSku || rawId || pickField(item, ["sku", "id", "\u0430\u0440\u0442\u0438\u043A\u0443\u043B", "article", "code", "\u043A\u043E\u0434"]);
+  const { rawId, cleanSku, cleanOem } = extractWarehouseSku(item, idx);
   const rawTitle = typeof item.name === "string" && item.name.trim() || typeof item.title === "string" && item.title.trim() || pickField(item, ["name", "title", "\u043D\u0430\u0437\u0432\u0430", "\u043D\u0430\u0439\u043C\u0435\u043D\u0443\u0432\u0430\u043D\u043D\u044F"]);
-  if (!skuSource && !rawTitle) return null;
+  const hasAnySkuSource = cleanSku && !/^CDC-\d+$/.test(cleanSku);
+  if (!hasAnySkuSource && !rawTitle) return null;
   const rawBrand = typeof item.brand === "string" && item.brand.trim() || pickField(item, ["brand", "\u0431\u0440\u0435\u043D\u0434", "\u0432\u0438\u0440\u043E\u0431\u043D\u0438\u043A"]) || "CDC";
   const hasExplicitStockFields = item.stockQty !== void 0 || item.reservedQty !== void 0;
   const stock = hasExplicitStockFields ? Math.max(0, Math.round(toNumber(item.stockQty) - toNumber(item.reservedQty))) : Math.max(
@@ -1307,29 +1508,20 @@ function mapWarehouseItem(item, idx) {
       toNumber(pickField(item, ["stock", "qty", "quantity", "\u0437\u0430\u043B\u0438\u0448\u043E\u043A", "\u043D\u0430\u044F\u0432\u043D\u0456\u0441\u0442\u044C", "\u043A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C", "count", "rest"]))
     )
   );
-  const salePriceRaw = item.salePrice !== void 0 ? toNumber(item.salePrice) : toNumber(item.price);
-  const price = salePriceRaw > 0 ? salePriceRaw : toNumber(pickField(item, ["saleprice", "retailprice", "retail_price", "\u0440\u043E\u0437\u0434\u0440\u0456\u0431", "price", "\u0446\u0456\u043D\u0430"]));
+  const pricing = resolveWarehousePricing(item);
+  const price = pricing.retailPrice;
   const purchasePriceRaw = item.purchasePrice !== void 0 ? toNumber(item.purchasePrice) : toNumber(item.costPrice ?? item.wholesalePrice ?? item.cost);
-  const wholesalePrice = purchasePriceRaw > 0 ? purchasePriceRaw : price;
+  const wholesalePrice = purchasePriceRaw > 0 ? roundMoney(purchasePriceRaw) : price;
   const rawImage = typeof item.imageUrl === "string" ? item.imageUrl.trim() : pickField(item, ["imageurl", "image", "photo", "img"]);
   const image = isSafeImageUrl(rawImage) ? rawImage : void 0;
   const unit = typeof item.unit === "string" && item.unit.trim() || pickField(item, ["unit", "\u043E\u0434\u0438\u043D\u0438\u0446\u044F", "\u043E\u0434"]) || "\u0448\u0442.";
   const rawCategory = typeof item.category === "string" && item.category.trim() || pickField(item, ["category", "\u043A\u0430\u0442\u0435\u0433\u043E\u0440\u0456\u044F", "\u0433\u0440\u0443\u043F\u0430", "group"]) || "\u0410\u0432\u0442\u043E\u0437\u0430\u043F\u0447\u0430\u0441\u0442\u0438\u043D\u0438";
-  const cleanSku = (skuSource || `CDC-${idx + 1}`).toUpperCase().replace(/\s+/g, "");
-  const oemSource = typeof item.oem === "string" && item.oem.trim() || pickField(item, ["oem", "\u043E\u0435\u043C", "original"]) || cleanSku;
-  const cleanOem = oemSource.toUpperCase().replace(/\s+/g, "");
   const cleanTitle = rawTitle || `${rawBrand} ${cleanSku}`;
   const categoryId = inferCategory(`${rawCategory} ${cleanTitle}`);
   const compatStr = pickField(item, ["compatibility", "auto", "\u0430\u0432\u0442\u043E", "\u043C\u0430\u0440\u043A\u0430", "models", "\u0441\u0443\u043C\u0456\u0441\u043D\u0456\u0441\u0442\u044C"]);
   const compatibility = compatStr ? compatStr.split(/[,;/|]+/).map((s) => s.trim()).filter(Boolean) : ["\u0423\u043D\u0456\u0432\u0435\u0440\u0441\u0430\u043B\u044C\u043D\u0430 / \u0443\u0442\u043E\u0447\u043D\u044E\u0439\u0442\u0435 \u0437\u0430 VIN"];
   const recordIdBase = rawId || cleanSku;
   const safeId = `wh-${recordIdBase}-${idx}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-  const baseSalePriceRaw = toNumber(item.baseSalePrice);
-  const discountPercentRaw = toNumber(item.discountPercent);
-  const discountTitleRaw = typeof item.discountTitle === "string" ? item.discountTitle.trim() : "";
-  const baseSalePrice = baseSalePriceRaw > 0 ? Math.round(baseSalePriceRaw) : void 0;
-  const discountPercent = discountPercentRaw > 0 ? Math.round(discountPercentRaw) : baseSalePrice && price > 0 && baseSalePrice > price ? Math.round((baseSalePrice - price) / baseSalePrice * 100) : void 0;
-  const discountTitle = discountTitleRaw || void 0;
   return {
     id: safeId,
     sku: cleanSku,
@@ -1337,11 +1529,11 @@ function mapWarehouseItem(item, idx) {
     brand: rawBrand,
     title: cleanTitle,
     categoryId,
-    wholesalePrice: Math.max(0, Math.round(wholesalePrice)),
-    retailPrice: Math.max(0, Math.round(price)),
-    baseSalePrice,
-    discountPercent,
-    discountTitle,
+    wholesalePrice: Math.max(0, wholesalePrice),
+    retailPrice: Math.max(0, price),
+    baseSalePrice: pricing.baseSalePrice,
+    discountPercent: pricing.discountPercent,
+    discountTitle: pricing.discountTitle,
     stock,
     deliveryDaysMin: 0,
     deliveryDaysMax: 0,
@@ -4313,7 +4505,7 @@ function getCustomerProfilePublic(record) {
 }
 function calculateRetailPrice(rec, markupPercent) {
   if (rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434") {
-    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice);
+    if (rec.retailPrice && rec.retailPrice > 0) return Math.round(rec.retailPrice * 100) / 100;
     return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
   }
   return Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
@@ -4380,7 +4572,7 @@ function getAdminWarehouseItems() {
     const entry = findWarehousePhotoEntry(db.warehousePhotos, rec.sku, rec.id);
     const customPhotoUrl = entry.found ? entry.value : "";
     const effectivePhotoUrl = resolveWarehousePhoto(rec, db.warehousePhotos) || "";
-    const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
+    const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice * 100) / 100 : rec.baseSalePrice;
     const discountPercent = rec.discountPercent && rec.discountPercent > 0 ? Math.round(rec.discountPercent) : baseSalePrice && baseSalePrice > price ? Math.round((baseSalePrice - price) / baseSalePrice * 100) : void 0;
     return {
       id: rec.id,
@@ -4480,7 +4672,7 @@ function toPublicProduct(rec, markupPercent) {
   const inWarehouseNow = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" && rec.stock > 0;
   const label = formatDeliveryLabel(rec.deliveryDaysMin, rec.deliveryDaysMax, inWarehouseNow);
   const price = calculateRetailPrice(rec, markupPercent);
-  const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice) : rec.baseSalePrice;
+  const baseSalePrice = rec.baseSalePrice && rec.baseSalePrice > price ? Math.round(rec.baseSalePrice * 100) / 100 : rec.baseSalePrice;
   const discountPercent = rec.discountPercent && rec.discountPercent > 0 ? Math.round(rec.discountPercent) : baseSalePrice && baseSalePrice > price ? Math.round((baseSalePrice - price) / baseSalePrice * 100) : void 0;
   const image = rec.source === "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434" ? resolveWarehousePhoto(rec, db.warehousePhotos) : rec.image?.trim() || void 0;
   return {
@@ -4852,8 +5044,8 @@ async function createOrder(payload, customer) {
       source: rec.source,
       deliveryLabel
     });
-    totalRetail += retailPrice * qty;
-    totalWholesale += rec.wholesalePrice * qty;
+    totalRetail = Math.round((totalRetail + retailPrice * qty) * 100) / 100;
+    totalWholesale = Math.round((totalWholesale + rec.wholesalePrice * qty) * 100) / 100;
   }
   if (totalRetail < MIN_ORDER_AMOUNT) {
     return {

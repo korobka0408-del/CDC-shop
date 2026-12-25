@@ -1,5 +1,6 @@
 import net from 'node:net';
 import type { CategoryId, PartSource } from '../src/types';
+import { extractWarehouseSku, resolveWarehousePricing, roundMoney } from '../src/utils/warehouseMapping';
 import { extractPureArticle, isOemArticleQuery, stripQueryNoise } from './searchQuery';
 
 export interface InventoryRecord {
@@ -539,16 +540,15 @@ function mapExternalRow(
 }
 
 function mapWarehouseItem(item: Record<string, unknown>, idx: number): InventoryRecord | null {
-  const rawSku = typeof item.sku === 'string' || typeof item.sku === 'number' ? String(item.sku).trim() : '';
-  const rawId = typeof item.id === 'string' || typeof item.id === 'number' ? String(item.id).trim() : '';
-  const skuSource = rawSku || rawId || pickField(item, ['sku', 'id', 'артикул', 'article', 'code', 'код']);
+  const { rawId, cleanSku, cleanOem } = extractWarehouseSku(item, idx);
 
   const rawTitle =
     (typeof item.name === 'string' && item.name.trim()) ||
     (typeof item.title === 'string' && item.title.trim()) ||
     pickField(item, ['name', 'title', 'назва', 'найменування']);
 
-  if (!skuSource && !rawTitle) return null;
+  const hasAnySkuSource = cleanSku && !/^CDC-\d+$/.test(cleanSku);
+  if (!hasAnySkuSource && !rawTitle) return null;
 
   const rawBrand =
     (typeof item.brand === 'string' && item.brand.trim()) ||
@@ -567,18 +567,14 @@ function mapWarehouseItem(item: Record<string, unknown>, idx: number): Inventory
         )
       );
 
-  const salePriceRaw =
-    item.salePrice !== undefined ? toNumber(item.salePrice) : toNumber(item.price);
-  const price =
-    salePriceRaw > 0
-      ? salePriceRaw
-      : toNumber(pickField(item, ['saleprice', 'retailprice', 'retail_price', 'роздріб', 'price', 'ціна']));
+  const pricing = resolveWarehousePricing(item);
+  const price = pricing.retailPrice;
 
   const purchasePriceRaw =
     item.purchasePrice !== undefined
       ? toNumber(item.purchasePrice)
       : toNumber(item.costPrice ?? item.wholesalePrice ?? item.cost);
-  const wholesalePrice = purchasePriceRaw > 0 ? purchasePriceRaw : price;
+  const wholesalePrice = purchasePriceRaw > 0 ? roundMoney(purchasePriceRaw) : price;
 
   const rawImage =
     typeof item.imageUrl === 'string'
@@ -596,12 +592,6 @@ function mapWarehouseItem(item: Record<string, unknown>, idx: number): Inventory
     pickField(item, ['category', 'категорія', 'група', 'group']) ||
     'Автозапчастини';
 
-  const cleanSku = (skuSource || `CDC-${idx + 1}`).toUpperCase().replace(/\s+/g, '');
-  const oemSource =
-    (typeof item.oem === 'string' && item.oem.trim()) ||
-    pickField(item, ['oem', 'оем', 'original']) ||
-    cleanSku;
-  const cleanOem = oemSource.toUpperCase().replace(/\s+/g, '');
   const cleanTitle = rawTitle || `${rawBrand} ${cleanSku}`;
   const categoryId = inferCategory(`${rawCategory} ${cleanTitle}`);
 
@@ -613,20 +603,6 @@ function mapWarehouseItem(item: Record<string, unknown>, idx: number): Inventory
   const recordIdBase = rawId || cleanSku;
   const safeId = `wh-${recordIdBase}-${idx}`.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
 
-  const baseSalePriceRaw = toNumber(item.baseSalePrice);
-  const discountPercentRaw = toNumber(item.discountPercent);
-  const discountTitleRaw =
-    typeof item.discountTitle === 'string' ? item.discountTitle.trim() : '';
-
-  const baseSalePrice = baseSalePriceRaw > 0 ? Math.round(baseSalePriceRaw) : undefined;
-  const discountPercent =
-    discountPercentRaw > 0
-      ? Math.round(discountPercentRaw)
-      : baseSalePrice && price > 0 && baseSalePrice > price
-        ? Math.round(((baseSalePrice - price) / baseSalePrice) * 100)
-        : undefined;
-  const discountTitle = discountTitleRaw || undefined;
-
   return {
     id: safeId,
     sku: cleanSku,
@@ -634,11 +610,11 @@ function mapWarehouseItem(item: Record<string, unknown>, idx: number): Inventory
     brand: rawBrand,
     title: cleanTitle,
     categoryId,
-    wholesalePrice: Math.max(0, Math.round(wholesalePrice)),
-    retailPrice: Math.max(0, Math.round(price)),
-    baseSalePrice,
-    discountPercent,
-    discountTitle,
+    wholesalePrice: Math.max(0, wholesalePrice),
+    retailPrice: Math.max(0, price),
+    baseSalePrice: pricing.baseSalePrice,
+    discountPercent: pricing.discountPercent,
+    discountTitle: pricing.discountTitle,
     stock,
     deliveryDaysMin: 0,
     deliveryDaysMax: 0,

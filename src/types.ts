@@ -69,9 +69,10 @@ export function getProductDiscountInfo(product: PublicProduct): {
       : base > product.price && base > 0
         ? Math.round(((base - product.price) / base) * 100)
         : 0;
+  const roundedBase = Math.round(base * 100) / 100;
   return {
     hasDiscount: true,
-    oldPrice: base > product.price ? Math.round(base) : 0,
+    oldPrice: roundedBase > product.price ? roundedBase : 0,
     percent: computedPct,
     title: (product.discountTitle || '').trim(),
   };
@@ -479,5 +480,10 @@ export const CATEGORY_QUICK_CHIPS: Record<
 };
 
 export function formatPriceUAH(amount: number): string {
-  return `${Math.round(amount).toLocaleString('uk-UA')} ₴`;
+  const rounded = Math.round((Number(amount) || 0) * 100) / 100;
+  const hasFraction = Math.abs(rounded - Math.round(rounded)) > 0.001;
+  return `${rounded.toLocaleString('uk-UA', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: hasFraction ? 2 : 0,
+  })} ₴`;
 }

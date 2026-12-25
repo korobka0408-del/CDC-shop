@@ -9,6 +9,7 @@ import {
   normalizePhotoSkuKey,
   saveCachedProductPhotos,
 } from '../utils/productPhotos';
+import { extractWarehouseSku, resolveWarehousePricing } from '../utils/warehouseMapping';
 
 interface AdminWarehousePhotosProps {
   token: string;
@@ -114,18 +115,14 @@ function mapDirectWarehouseRows(
 ): AdminWarehouseItem[] {
   const mapped: AdminWarehouseItem[] = [];
   rows.forEach((item, idx) => {
-    const rawSku =
-      typeof item.sku === 'string' || typeof item.sku === 'number' ? String(item.sku).trim() : '';
-    const rawId =
-      typeof item.id === 'string' || typeof item.id === 'number' ? String(item.id).trim() : '';
-    const skuSource = rawSku || rawId || pickField(item, ['sku', 'id', 'артикул', 'article', 'code', 'код']);
+    const { rawId, cleanSku } = extractWarehouseSku(item, idx);
     const rawTitle =
       (typeof item.name === 'string' && item.name.trim()) ||
       (typeof item.title === 'string' && item.title.trim()) ||
       pickField(item, ['name', 'title', 'назва', 'найменування']);
-    if (!skuSource && !rawTitle) return;
+    const hasAnySkuSource = cleanSku && !/^CDC-\d+$/.test(cleanSku);
+    if (!hasAnySkuSource && !rawTitle) return;
 
-    const cleanSku = (skuSource || `CDC-${idx + 1}`).toUpperCase().replace(/\s+/g, '');
     const brand =
       (typeof item.brand === 'string' && item.brand.trim()) ||
       pickField(item, ['brand', 'бренд', 'виробник']) ||
@@ -142,18 +139,7 @@ function mapDirectWarehouseRows(
             )
           )
         );
-    const salePriceRaw =
-      item.salePrice !== undefined ? toNumber(item.salePrice) : toNumber(item.price);
-    const price =
-      salePriceRaw > 0
-        ? Math.round(salePriceRaw)
-        : Math.round(
-            toNumber(pickField(item, ['saleprice', 'retailprice', 'retail_price', 'роздріб', 'price', 'ціна']))
-          );
-    const baseSalePriceRaw = toNumber(item.baseSalePrice);
-    const discountPercentRaw = toNumber(item.discountPercent);
-    const discountTitleRaw =
-      typeof item.discountTitle === 'string' ? item.discountTitle.trim() : '';
+    const pricing = resolveWarehousePricing(item);
     const rawImage =
       typeof item.imageUrl === 'string'
         ? item.imageUrl.trim()
@@ -166,10 +152,10 @@ function mapDirectWarehouseRows(
       sku: cleanSku,
       brand,
       title,
-      price,
-      baseSalePrice: baseSalePriceRaw > 0 ? Math.round(baseSalePriceRaw) : undefined,
-      discountPercent: discountPercentRaw > 0 ? Math.round(discountPercentRaw) : undefined,
-      discountTitle: discountTitleRaw || undefined,
+      price: pricing.retailPrice,
+      baseSalePrice: pricing.baseSalePrice,
+      discountPercent: pricing.discountPercent,
+      discountTitle: pricing.discountTitle,
       stock,
       sourceImageUrl: rawImage,
       customPhotoUrl,
@@ -568,10 +554,18 @@ export function AdminWarehousePhotos({
                       </td>
 
                       <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
-                        <p className="font-bold text-[#111827]">{formatPriceUAH(item.price)}</p>
+                        {item.baseSalePrice && item.baseSalePrice > item.price && (
+                          <p className="text-[11px] line-through text-slate-400">
+                            {formatPriceUAH(item.baseSalePrice)}
+                          </p>
+                        )}
+                        <p className={`font-bold ${item.discountPercent && item.discountPercent > 0 ? 'text-red-600' : 'text-[#111827]'}`}>
+                          {formatPriceUAH(item.price)}
+                        </p>
                         {item.discountPercent && item.discountPercent > 0 && (
                           <p className="text-[11px] font-semibold text-red-600">
                             -{item.discountPercent}%
+                            {item.discountTitle ? ` · ${item.discountTitle}` : ''}
                           </p>
                         )}
                         <p

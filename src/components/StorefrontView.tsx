@@ -805,16 +805,28 @@ export function StorefrontView({
               <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                 {products.map((product) => {
                   const photoSrc = resolveProductPhotoSrc(product, productPhotos);
+                  const discount = getProductDiscountInfo(product);
+                  const badgeLabel =
+                    discount.percent > 0
+                      ? discount.title
+                        ? `-${discount.percent}% · ${discount.title}`
+                        : `-${discount.percent}%`
+                      : discount.title;
                   return (
               <article
                 key={product.id}
-                className="bg-white rounded-xl border border-[#E2E6EC] overflow-hidden flex flex-col hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
+                className="relative bg-white rounded-xl border border-[#E2E6EC] overflow-hidden flex flex-col hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
               >
                 <button
                   type="button"
                   onClick={() => onOpenProduct(product)}
-                  className="w-full bg-white overflow-hidden text-left cursor-pointer"
+                  className="relative w-full bg-white overflow-hidden text-left cursor-pointer"
                 >
+                  {discount.hasDiscount && badgeLabel && (
+                    <span className="absolute top-2.5 left-2.5 z-10 max-w-[calc(100%-20px)] truncate bg-red-600 text-white text-[11px] font-bold px-2 py-1 rounded-md shadow-sm leading-none tabular-nums">
+                      {badgeLabel}
+                    </span>
+                  )}
                   <ProductVisual
                     image={photoSrc}
                     categoryId={product.categoryId}
@@ -860,45 +872,37 @@ export function StorefrontView({
                   </div>
 
                   {/* Price & Buy row aligned across cards */}
-                  {(() => {
-                    const discount = getProductDiscountInfo(product);
-                    return (
-                      <div className="mt-auto pt-4 flex items-end justify-between gap-3 border-t border-[#F1F5F9]">
-                        <div className="min-w-0">
-                          {discount.hasDiscount && (
-                            <div className="flex items-center gap-1.5 mb-0.5">
-                              {discount.oldPrice > 0 && (
-                                <span className="line-through text-slate-400 text-xs tabular-nums">
-                                  {formatPriceUAH(discount.oldPrice)}
-                                </span>
-                              )}
-                              {discount.percent > 0 && (
-                                <span className="bg-red-600 text-white text-xs font-bold px-1.5 py-0.5 rounded leading-none tabular-nums">
-                                  -{discount.percent}%
-                                </span>
-                              )}
-                            </div>
-                          )}
-                          <span className="block text-xl font-bold text-[#111827] tabular-nums leading-tight">
-                            {formatPriceUAH(product.price)}
+                  <div className="mt-auto pt-4 flex items-end justify-between gap-3 border-t border-[#F1F5F9]">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        {discount.hasDiscount && discount.oldPrice > 0 && (
+                          <span className="line-through text-slate-400 text-xs tabular-nums whitespace-nowrap">
+                            {formatPriceUAH(discount.oldPrice)}
                           </span>
-                          {discount.hasDiscount && discount.title && (
-                            <span className="block text-xs font-medium text-red-600 mt-0.5 leading-snug">
-                              {discount.title}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onAddToCart(product)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
+                        )}
+                        <span
+                          className={`text-xl font-bold tabular-nums leading-tight whitespace-nowrap ${
+                            discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
+                          }`}
                         >
-                          <ShoppingCart className="w-3.5 h-3.5" />
-                          <span>В кошик</span>
-                        </button>
+                          {formatPriceUAH(product.price)}
+                        </span>
                       </div>
-                    );
-                  })()}
+                      {discount.hasDiscount && discount.title && (
+                        <span className="block text-xs font-medium text-red-600 mt-0.5 leading-snug">
+                          {discount.title}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onAddToCart(product)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5" />
+                      <span>В кошик</span>
+                    </button>
+                  </div>
                 </div>
               </article>
               );

@@ -54,16 +54,32 @@ export function ProductModal({ product, productPhotos, onClose, onAddToCart }: P
         </div>
 
         <div className="overflow-y-auto grid grid-cols-1 md:grid-cols-12">
-          <div className="md:col-span-5 bg-white border-b md:border-b-0 md:border-r border-[#F1F5F9]">
-            <ProductVisual
-              image={photoSrc}
-              categoryId={product.categoryId}
-              alt={`${product.brand} ${product.title}`}
-              brand={product.brand}
-              sku={product.sku}
-              variant="modal"
-            />
-          </div>
+          {(() => {
+            const modalDiscount = getProductDiscountInfo(product);
+            const modalBadge =
+              modalDiscount.percent > 0
+                ? modalDiscount.title
+                  ? `-${modalDiscount.percent}% · ${modalDiscount.title}`
+                  : `-${modalDiscount.percent}%`
+                : modalDiscount.title;
+            return (
+              <div className="relative md:col-span-5 bg-white border-b md:border-b-0 md:border-r border-[#F1F5F9]">
+                {modalDiscount.hasDiscount && modalBadge && (
+                  <span className="absolute top-3 left-3 z-10 max-w-[calc(100%-24px)] truncate bg-red-600 text-white text-xs font-bold px-2.5 py-1 rounded-md shadow-sm leading-none tabular-nums">
+                    {modalBadge}
+                  </span>
+                )}
+                <ProductVisual
+                  image={photoSrc}
+                  categoryId={product.categoryId}
+                  alt={`${product.brand} ${product.title}`}
+                  brand={product.brand}
+                  sku={product.sku}
+                  variant="modal"
+                />
+              </div>
+            );
+          })()}
 
           <div className="md:col-span-7 p-6 flex flex-col gap-5">
             <div>
@@ -87,22 +103,19 @@ export function ProductModal({ product, productPhotos, onClose, onAddToCart }: P
               return (
                 <div className="p-4 bg-[#F6F7F9] rounded-lg border border-[#E2E6EC] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    {discount.hasDiscount && (
-                      <div className="flex items-center gap-1.5 mb-1">
-                        {discount.oldPrice > 0 && (
-                          <span className="line-through text-slate-400 text-xs tabular-nums">
-                            {formatPriceUAH(discount.oldPrice)}
-                          </span>
-                        )}
-                        {discount.percent > 0 && (
-                          <span className="bg-red-600 text-white text-xs font-bold px-1.5 py-0.5 rounded leading-none tabular-nums">
-                            -{discount.percent}%
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    <div className="text-2xl font-bold text-[#111827] tabular-nums leading-tight">
-                      {formatPriceUAH(product.price)}
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                      {discount.hasDiscount && discount.oldPrice > 0 && (
+                        <span className="line-through text-slate-400 text-sm tabular-nums whitespace-nowrap">
+                          {formatPriceUAH(discount.oldPrice)}
+                        </span>
+                      )}
+                      <span
+                        className={`text-2xl font-bold tabular-nums leading-tight whitespace-nowrap ${
+                          discount.hasDiscount ? 'text-red-600' : 'text-[#111827]'
+                        }`}
+                      >
+                        {formatPriceUAH(product.price)}
+                      </span>
                     </div>
                     {discount.hasDiscount && discount.title && (
                       <p className="text-xs font-medium text-red-600 mt-0.5">{discount.title}</p>
