@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Check, Image as ImageIcon, Link2, Package, Search, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, Check, Image as ImageIcon, Link2, Package, Search, Trash2, Upload, X } from 'lucide-react';
 import { formatPriceUAH, type AdminWarehouseItem } from '../types';
 import {
   applyPhotoEntryToMap,
@@ -22,8 +22,41 @@ interface AdminWarehousePhotosProps {
 
 const INVALID_IMAGE_URL_WARNING = 'Вставте пряме посилання на зображення (.jpg, .png, .webp)';
 const WAREHOUSE_ITEMS_CACHE_KEY = 'cdc_warehouse_items_v1';
+const PUBLIC_WAREHOUSE_ITEMS_KEY = 'cdc_warehouse_items';
+const MANUAL_PRICES_CACHE_KEY = 'cdc_manual_prices';
 const WAREHOUSE_SCRIPT_URL_CACHE_KEY = 'cdc_warehouse_script_url';
 const MAX_DIMENSION = 480;
+
+function loadCachedManualPrices(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(MANUAL_PRICES_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = typeof v === 'number' ? v : Number(v);
+      if (k.trim() && Number.isFinite(n) && n > 0) {
+        out[k.trim()] = Math.round(n * 100) / 100;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveCachedManualPrices(map: Record<string, number>) {
+  try {
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(MANUAL_PRICES_CACHE_KEY);
+    } else {
+      localStorage.setItem(MANUAL_PRICES_CACHE_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadCachedWarehouseItems(): AdminWarehouseItem[] {
   try {
@@ -254,6 +287,9 @@ export function AdminWarehousePhotos({
     return drafts;
   });
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [priceBusyId, setPriceBusyId] = useState<string | null>(null);
+  const [manualPrices, setManualPrices] = useState<Record<string, number>>(() => loadCachedManualPrices());
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -292,6 +328,15 @@ export function AdminWarehousePhotos({
       if (res.ok) {
         const data = await res.json();
         const list = (data.items || []) as AdminWarehouseItem[];
+        const serverManualPrices =
+          data.manualPrices && typeof data.manualPrices === 'object' && !Array.isArray(data.manualPrices)
+            ? (data.manualPrices as Record<string, number>)
+            : null;
+        if (serverManualPrices) {
+          saveCachedManualPrices(serverManualPrices);
+          setManualPrices(serverManualPrices);
+          setPriceDrafts({});
+        }
         const mergedPhotos = mergeProductPhotos(
           loadCachedProductPhotos(),
           data.productPhotos as Record<string, unknown> | undefined
@@ -437,6 +482,81 @@ export function AdminWarehousePhotos({
       setFeedback({ type: 'err', text: 'Помилка мережі під час збереження фото.' });
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const getItemManualPrice = (item: AdminWarehouseItem): number | undefined => {
+    const skuUpper = item.sku.trim().toUpperCase();
+    if (typeof item.manualPrice === 'number' && item.manualPrice > 0) return item.manualPrice;
+    const fromMap = manualPrices[item.id] ?? manualPrices[skuUpper];
+    return typeof fromMap === 'number' && fromMap > 0 ? fromMap : undefined;
+  };
+
+  const saveManualPrice = async (item: AdminWarehouseItem, rawPrice: string | null) => {
+    let numericPrice: number | null = null;
+    if (rawPrice !== null && rawPrice.trim() !== '') {
+      const parsed = Number(rawPrice.replace(/\s+/g, '').replace(',', '.'));
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        setFeedback({ type: 'err', text: 'Вкажіть коректну ціну в гривнях (наприклад, 3005).' });
+        return;
+      }
+      numericPrice = parsed > 0 ? Math.round(parsed * 100) / 100 : null;
+    }
+
+    setFeedback(null);
+    setPriceBusyId(item.id);
+    try {
+      const res = await fetch('/api/admin/warehouse-price', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          id: item.id,
+          sku: item.sku,
+          price: numericPrice,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ type: 'err', text: data.error || 'Не вдалося оновити ціну товару.' });
+        return;
+      }
+      const nextManualMap =
+        data.manualPrices && typeof data.manualPrices === 'object'
+          ? (data.manualPrices as Record<string, number>)
+          : {};
+      saveCachedManualPrices(nextManualMap);
+      setManualPrices(nextManualMap);
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        saveCachedWarehouseItems(data.items as AdminWarehouseItem[]);
+        setItems(data.items as AdminWarehouseItem[]);
+      }
+      if (Array.isArray(data.publicWarehouseItems) && data.publicWarehouseItems.length > 0) {
+        try {
+          localStorage.setItem(PUBLIC_WAREHOUSE_ITEMS_KEY, JSON.stringify(data.publicWarehouseItems));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      setPriceDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[item.id];
+        return copy;
+      });
+      setFeedback({
+        type: 'ok',
+        text:
+          numericPrice !== null
+            ? `Ручну ціну ${formatPriceUAH(numericPrice)} для «${item.sku}» збережено${data.sheetSynced ? ' та синхронізовано з Google Таблицею' : ''}. Діє до наступної синхронізації складу.`
+            : `Ручну ціну для «${item.sku}» скинуто — повернуто розрахункову ціну СТО.`,
+      });
+      onPhotosChanged();
+    } catch {
+      setFeedback({ type: 'err', text: 'Помилка мережі під час збереження ручної ціни.' });
+    } finally {
+      setPriceBusyId(null);
     }
   };
 
@@ -586,27 +706,97 @@ export function AdminWarehousePhotos({
                       </td>
 
                       <td className="py-3.5 px-4 text-right whitespace-nowrap tabular-nums">
-                        {item.baseSalePrice && item.baseSalePrice > item.price && (
-                          <p className="text-[11px] line-through text-slate-400">
-                            {formatPriceUAH(item.baseSalePrice)}
-                          </p>
-                        )}
-                        <p className={`font-bold ${item.discountPercent && item.discountPercent > 0 ? 'text-red-600' : 'text-[#111827]'}`}>
-                          {formatPriceUAH(item.price)}
-                        </p>
-                        {item.discountPercent && item.discountPercent > 0 && (
-                          <p className="text-[11px] font-semibold text-red-600">
-                            -{item.discountPercent}%
-                            {item.discountTitle ? ` · ${item.discountTitle}` : ''}
-                          </p>
-                        )}
-                        <p
-                          className={`text-xs mt-0.5 font-medium ${
-                            item.stock > 0 ? 'text-[#15803D]' : 'text-[#64748B]'
-                          }`}
-                        >
-                          {item.stock > 0 ? `В наявності: ${item.stock}` : 'Немає в наявності'}
-                        </p>
+                        {(() => {
+                          const activeManual = getItemManualPrice(item);
+                          const priceDraft = priceDrafts[item.id] ?? (activeManual !== undefined ? String(activeManual) : '');
+                          const isPriceBusy = priceBusyId === item.id;
+                          return (
+                            <div className="flex flex-col items-end gap-1.5">
+                              <div>
+                                {item.baseSalePrice && item.baseSalePrice > item.price && (
+                                  <p className="text-[11px] line-through text-slate-400">
+                                    {formatPriceUAH(item.baseSalePrice)}
+                                  </p>
+                                )}
+                                <p className={`font-bold ${item.discountPercent && item.discountPercent > 0 ? 'text-red-600' : 'text-[#111827]'}`}>
+                                  {formatPriceUAH(item.price)}
+                                </p>
+                                {item.discountPercent && item.discountPercent > 0 && (
+                                  <p className="text-[11px] font-semibold text-red-600">
+                                    -{item.discountPercent}%
+                                    {item.discountTitle ? ` · ${item.discountTitle}` : ''}
+                                  </p>
+                                )}
+                                <p
+                                  className={`text-xs mt-0.5 font-medium ${
+                                    item.stock > 0 ? 'text-[#15803D]' : 'text-[#64748B]'
+                                  }`}
+                                >
+                                  {item.stock > 0 ? `В наявності: ${item.stock}` : 'Немає в наявності'}
+                                </p>
+                              </div>
+
+                              <div className="pt-1 border-t border-[#E5E7EB] w-full min-w-[168px]">
+                                <label className="block text-[10px] font-semibold text-[#475569] mb-1 text-left">
+                                  Ціна в магазині (₴)
+                                  {activeManual !== undefined && (
+                                    <span className="ml-1 text-[#B45309]">· ручна</span>
+                                  )}
+                                </label>
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    disabled={isPriceBusy}
+                                    value={priceDraft}
+                                    placeholder={String(item.price)}
+                                    onChange={(e) =>
+                                      setPriceDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id]: e.target.value,
+                                      }))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        saveManualPrice(item, priceDraft);
+                                      }
+                                    }}
+                                    aria-label={`Ціна в магазині для ${item.sku}`}
+                                    className={`w-[96px] px-2 py-1 text-xs font-semibold tabular-nums border rounded-md bg-white focus:outline-none focus:ring-2 ${
+                                      activeManual !== undefined
+                                        ? 'border-[#F59E0B] focus:ring-[#F59E0B]/30 text-[#92400E]'
+                                        : 'border-[#CBD5E1] focus:ring-[#1D4ED8]/30 text-[#111827]'
+                                    }`}
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isPriceBusy || priceDraft.trim() === ''}
+                                    onClick={() => saveManualPrice(item, priceDraft)}
+                                    title="Зберегти ручну ціну"
+                                    aria-label={`Зберегти ручну ціну для ${item.sku}`}
+                                    className="p-1.5 text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-40 rounded-md cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                  {(activeManual !== undefined || (priceDrafts[item.id] ?? '') !== '') && (
+                                    <button
+                                      type="button"
+                                      disabled={isPriceBusy}
+                                      onClick={() => saveManualPrice(item, null)}
+                                      title="Скинути ручну ціну до ціни СТО"
+                                      aria-label={`Скинути ручну ціну для ${item.sku}`}
+                                      className="p-1.5 text-[#64748B] hover:text-[#DC2626] bg-[#F1F5F9] hover:bg-[#FEF2F2] border border-[#E2E8F0] disabled:opacity-40 rounded-md cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       <td className="py-3.5 px-4">

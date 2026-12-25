@@ -73,6 +73,39 @@ const CUSTOMER_TOKEN_STORAGE_KEY = 'cdc_customer_token_v1';
 const CUSTOMER_PROFILE_STORAGE_KEY = 'cdc_customer_profile_v1';
 const WAREHOUSE_ITEMS_STORAGE_KEY = 'cdc_warehouse_items';
 const WAREHOUSE_LAST_SYNC_STORAGE_KEY = 'cdc_warehouse_last_sync';
+const MANUAL_PRICES_STORAGE_KEY = 'cdc_manual_prices';
+
+function applyCachedManualPrices(items: PublicProduct[]): PublicProduct[] {
+  try {
+    const raw = localStorage.getItem(MANUAL_PRICES_STORAGE_KEY);
+    if (!raw) return items;
+    const map = JSON.parse(raw) as Record<string, number>;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return items;
+    return items.map((it) => {
+      const manual = map[it.id] ?? map[it.sku.trim().toUpperCase()];
+      if (typeof manual !== 'number' || !Number.isFinite(manual) || manual <= 0) {
+        return it;
+      }
+      const rounded = Math.round(manual * 100) / 100;
+      const pct = it.discountPercent && it.discountPercent > 0 && it.discountPercent < 100 ? it.discountPercent : 0;
+      if (pct > 0) {
+        const oldPrice = Math.round((rounded / (1 - pct / 100)) * 100) / 100;
+        return {
+          ...it,
+          price: rounded,
+          baseSalePrice: oldPrice > rounded ? oldPrice : undefined,
+        };
+      }
+      return {
+        ...it,
+        price: rounded,
+        baseSalePrice: undefined,
+      };
+    });
+  } catch {
+    return items;
+  }
+}
 
 function loadCachedWarehouseSnapshot(): {
   items: PublicProduct[];
@@ -96,7 +129,7 @@ function loadCachedWarehouseSnapshot(): {
     );
     const ts = rawSync ? Date.parse(rawSync) : 0;
     return {
-      items: valid,
+      items: applyCachedManualPrices(valid),
       lastSync: rawSync || null,
       ts: Number.isFinite(ts) ? ts : 0,
     };

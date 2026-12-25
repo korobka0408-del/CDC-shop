@@ -1768,6 +1768,18 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
     const storefrontObj = parseJsonFieldIfString(settingsObj.storefront) || parseJsonFieldIfString(obj.storefront);
     const productPhotosObj = parseJsonFieldIfString(settingsObj.productPhotos) || parseJsonFieldIfString(obj.productPhotos);
     const warehousePhotosObj = parseJsonFieldIfString(settingsObj.warehousePhotos) || parseJsonFieldIfString(obj.warehousePhotos);
+    const rawManualPricesObj = parseJsonFieldIfString(settingsObj.manualPrices) || parseJsonFieldIfString(obj.manualPrices);
+    let manualPrices;
+    if (rawManualPricesObj) {
+      manualPrices = {};
+      for (const [rawKey, rawVal] of Object.entries(rawManualPricesObj)) {
+        const key = rawKey.trim();
+        const num = typeof rawVal === "number" ? rawVal : typeof rawVal === "string" && rawVal.trim() !== "" ? Number(rawVal.replace(",", ".")) : NaN;
+        if (key && Number.isFinite(num) && num > 0) {
+          manualPrices[key] = Math.round(num * 100) / 100;
+        }
+      }
+    }
     const rawAccounts = settingsObj.adminAccounts ?? obj.adminAccounts ?? nestedData?.adminAccounts;
     const adminAccounts = parseAdminAccountRows(rawAccounts);
     const rawMarkup = settingsObj.markupPercent ?? obj.markupPercent;
@@ -1899,6 +1911,7 @@ async function fetchStoreSheetData(scriptUrl, timeoutMs = 4500) {
         storefront: storefrontObj,
         productPhotos: productPhotosObj,
         warehousePhotos: warehousePhotosObj,
+        manualPrices,
         warehouseItems: warehouseItems && warehouseItems.length > 0 ? warehouseItems : void 0,
         warehouseLastSync,
         adminAccounts,
@@ -3768,6 +3781,7 @@ function createInitialDb() {
     autotechnicsItems: [],
     warehouseItems: [],
     warehousePhotos: {},
+    manualPrices: {},
     orders: [],
     nextOrderNumber: 1001,
     storefront: DEFAULT_STOREFRONT
@@ -3808,6 +3822,19 @@ function getDb() {
         customers: Array.isArray(parsed.customers) ? parsed.customers : [],
         orders: Array.isArray(parsed.orders) ? parsed.orders.filter((o) => o && o.id !== "ord-seed-1041") : [],
         warehousePhotos: parsed.warehousePhotos && typeof parsed.warehousePhotos === "object" && !Array.isArray(parsed.warehousePhotos) ? parsed.warehousePhotos : {},
+        manualPrices: (() => {
+          const out = {};
+          if (parsed.manualPrices && typeof parsed.manualPrices === "object" && !Array.isArray(parsed.manualPrices)) {
+            for (const [k, v] of Object.entries(parsed.manualPrices)) {
+              const key = k.trim();
+              const num = typeof v === "number" ? v : Number(v);
+              if (key && Number.isFinite(num) && num > 0) {
+                out[key] = roundMoney(num);
+              }
+            }
+          }
+          return out;
+        })(),
         storefront: {
           ...DEFAULT_STOREFRONT,
           ...parsed.storefront || {}
@@ -3914,6 +3941,7 @@ function buildPersistedSettingsSnapshot(options) {
     },
     productPhotos,
     warehousePhotos,
+    manualPrices: db.manualPrices || {},
     uniqueTradeApiUrl: db.uniqueTradeApiUrl || "",
     uniqueTradeLogin: db.uniqueTradeLogin || "",
     uniqueTradeMode: db.uniqueTradeMode || "demo",
@@ -3960,6 +3988,7 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
     storefront,
     productPhotos,
     warehousePhotos,
+    manualPrices,
     warehouseItems,
     warehouseLastSync,
     adminAccounts,
@@ -4106,6 +4135,7 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
       changed = true;
     }
   }
+  let sheetWarehouseWasNewer = false;
   if (Array.isArray(warehouseItems) && warehouseItems.length > 0) {
     const sheetTs = warehouseLastSync ? Date.parse(warehouseLastSync) : NaN;
     const currentTs = db.warehouseLastSync ? Date.parse(db.warehouseLastSync) : NaN;
@@ -4115,8 +4145,22 @@ async function syncStoreSettingsFromSheetIfNeeded(force = false) {
       if (warehouseLastSync) {
         db.warehouseLastSync = warehouseLastSync;
       }
+      sheetWarehouseWasNewer = true;
       changed = true;
     }
+  }
+  if (manualPrices !== void 0) {
+    const curJson = JSON.stringify(db.manualPrices || {});
+    const sheetJson = JSON.stringify(manualPrices);
+    if (sheetWarehouseWasNewer || Object.keys(manualPrices).length > 0 || curJson !== sheetJson) {
+      if (sheetWarehouseWasNewer || curJson !== sheetJson) {
+        db.manualPrices = { ...manualPrices };
+        changed = true;
+      }
+    }
+  } else if (sheetWarehouseWasNewer && Object.keys(db.manualPrices || {}).length > 0) {
+    db.manualPrices = {};
+    changed = true;
   }
   if (changed) {
     saveDb(db);
@@ -4647,47 +4691,79 @@ function getCustomerOrders(customerId) {
 function getCustomerProfilePublic(record) {
   return toCustomerProfile(record);
 }
-function resolveServerDiscountPricing(rec, markupPercent, shopPricing) {
+function findManualPrice(manualPrices, id, sku) {
+  const candidates = [];
+  if (id) {
+    const trimmed = id.trim();
+    if (trimmed) candidates.push(trimmed, trimmed.toLowerCase());
+  }
+  if (sku) {
+    const trimmed = sku.trim();
+    if (trimmed) candidates.push(trimmed.toUpperCase(), trimmed.toLowerCase());
+  }
+  for (const key of candidates) {
+    const val = manualPrices[key];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      return roundMoney(val);
+    }
+  }
+  return void 0;
+}
+function getManualPricesMap() {
+  return { ...getDb().manualPrices || {} };
+}
+function clearManualPrices() {
+  const db = getDb();
+  db.manualPrices = {};
+  saveDb(db);
+}
+function resolveServerDiscountPricing(rec, markupPercent, shopPricing, manualPricesOverride) {
   if (rec.source !== "\u041D\u0430\u0448 \u0441\u043A\u043B\u0430\u0434") {
     const supplierPrice = Math.round(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
     return { price: supplierPrice };
   }
-  const db = shopPricing ? null : getDb();
+  const db = shopPricing && manualPricesOverride ? null : getDb();
   const effectiveShopMarkupRaw = shopPricing ? shopPricing.shopMarkupPercent : db?.shopMarkupPercent ?? 0;
-  const effectiveCustomPctRaw = shopPricing ? shopPricing.shopCustomDiscountPercent : db?.shopCustomDiscountPercent ?? 0;
-  const effectiveCustomName = (shopPricing ? shopPricing.shopCustomDiscountName : db?.shopCustomDiscountName ?? "").trim();
+  const manualPrices = manualPricesOverride ?? (db?.manualPrices || {});
   const shopMarkup = Number.isFinite(effectiveShopMarkupRaw) ? Math.max(-90, Math.min(500, effectiveShopMarkupRaw)) : 0;
-  const customDiscountPct = Number.isFinite(effectiveCustomPctRaw) && effectiveCustomPctRaw > 0 && effectiveCustomPctRaw < 100 ? effectiveCustomPctRaw : 0;
   const fallbackRetail = rec.retailPrice && rec.retailPrice > 0 ? roundMoney(rec.retailPrice) : roundMoney(rec.wholesalePrice * (1 + Math.max(0, markupPercent) / 100));
   const rawBase = rec.baseSalePrice && rec.baseSalePrice > 0 ? roundMoney(rec.baseSalePrice) : 0;
-  const stoBasePrice = rec.stoBasePrice && rec.stoBasePrice > 0 ? roundMoney(rec.stoBasePrice) : rawBase > 0 ? rawBase : fallbackRetail;
+  const rawBasePrice = rec.stoBasePrice && rec.stoBasePrice > 0 ? roundMoney(rec.stoBasePrice) : rawBase > 0 ? rawBase : fallbackRetail;
   const stoSalePrice = rec.stoSalePrice && rec.stoSalePrice > 0 ? roundMoney(rec.stoSalePrice) : rawBase > 0 && fallbackRetail > 0 && fallbackRetail < rawBase - 9e-3 ? fallbackRetail : 0;
-  const stoDiscountPercent = rec.stoDiscountPercent && rec.stoDiscountPercent > 0 && rec.stoDiscountPercent < 100 ? rec.stoDiscountPercent : rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100 ? rec.discountPercent : 0;
-  const stoDiscountName = (rec.stoDiscountName ?? rec.discountTitle ?? "").trim();
-  const adjustedBasePrice = Math.max(0, roundMoney(stoBasePrice * (1 + shopMarkup / 100)));
-  let activeDiscountPercent = 0;
-  let activeDiscountName = "";
-  if (customDiscountPct > 0) {
-    activeDiscountPercent = customDiscountPct;
-    activeDiscountName = effectiveCustomName || stoDiscountName;
-  } else if (stoDiscountPercent > 0) {
-    activeDiscountPercent = stoDiscountPercent;
-    activeDiscountName = stoDiscountName;
-  } else if (stoSalePrice > 0 && stoBasePrice > 0 && stoSalePrice < stoBasePrice - 9e-3) {
-    activeDiscountPercent = (stoBasePrice - stoSalePrice) / stoBasePrice * 100;
-    activeDiscountName = stoDiscountName;
-  }
-  if (activeDiscountPercent > 0 && activeDiscountPercent < 100) {
-    const finalPrice = Math.max(0, roundMoney(adjustedBasePrice * (1 - activeDiscountPercent / 100)));
+  const rawStoDiscountPercent = rec.stoDiscountPercent && rec.stoDiscountPercent > 0 && rec.stoDiscountPercent < 100 ? rec.stoDiscountPercent : rec.discountPercent && rec.discountPercent > 0 && rec.discountPercent < 100 ? rec.discountPercent : stoSalePrice > 0 && rawBasePrice > 0 && stoSalePrice < rawBasePrice - 9e-3 ? (rawBasePrice - stoSalePrice) / rawBasePrice * 100 : 0;
+  const rawStoDiscountName = (rec.stoDiscountName ?? rec.discountTitle ?? "").trim();
+  const manualPrice = findManualPrice(manualPrices, rec.id, rec.sku);
+  if (manualPrice && manualPrice > 0) {
+    if (rawStoDiscountPercent > 0 && rawStoDiscountPercent < 100) {
+      const proportionalOldPrice = roundMoney(manualPrice / (1 - rawStoDiscountPercent / 100));
+      return {
+        price: manualPrice,
+        baseSalePrice: proportionalOldPrice > manualPrice ? proportionalOldPrice : void 0,
+        discountPercent: Math.round(rawStoDiscountPercent),
+        discountTitle: rawStoDiscountName || void 0,
+        manualPrice
+      };
+    }
     return {
-      price: finalPrice,
-      baseSalePrice: adjustedBasePrice > finalPrice ? adjustedBasePrice : void 0,
-      discountPercent: Math.round(activeDiscountPercent),
-      discountTitle: activeDiscountName || void 0
+      price: manualPrice,
+      baseSalePrice: void 0,
+      discountPercent: void 0,
+      discountTitle: void 0,
+      manualPrice
+    };
+  }
+  const shopOldPrice = Math.max(0, roundMoney(rawBasePrice * (1 + shopMarkup / 100)));
+  const shopFinalPrice = rawStoDiscountPercent > 0 && rawStoDiscountPercent < 100 ? Math.max(0, roundMoney(shopOldPrice * (1 - rawStoDiscountPercent / 100))) : shopOldPrice;
+  if (rawStoDiscountPercent > 0 && rawStoDiscountPercent < 100) {
+    return {
+      price: shopFinalPrice,
+      baseSalePrice: shopOldPrice > shopFinalPrice ? shopOldPrice : void 0,
+      discountPercent: Math.round(rawStoDiscountPercent),
+      discountTitle: rawStoDiscountName || void 0
     };
   }
   return {
-    price: adjustedBasePrice,
+    price: shopOldPrice,
     baseSalePrice: void 0,
     discountPercent: void 0,
     discountTitle: void 0
@@ -4768,11 +4844,53 @@ function getAdminWarehouseItems() {
       baseSalePrice: pricing.baseSalePrice,
       discountPercent: pricing.discountPercent,
       discountTitle: pricing.discountTitle,
+      manualPrice: pricing.manualPrice,
       sourceImageUrl: rec.image || "",
       customPhotoUrl,
       effectivePhotoUrl
     };
   });
+}
+function setWarehouseItemManualPrice(params) {
+  const db = getDb();
+  const skuKey = (params.sku || "").trim();
+  const idKey = (params.id || "").trim();
+  if (!skuKey && !idKey) {
+    return { ok: false, error: "\u041D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u043E \u0430\u0440\u0442\u0438\u043A\u0443\u043B \u0430\u0431\u043E ID \u0442\u043E\u0432\u0430\u0440\u0443." };
+  }
+  const target = db.warehouseItems.find(
+    (r) => idKey && normalizePhotoKey(r.id) === normalizePhotoKey(idKey) || skuKey && normalizePhotoKey(r.sku) === normalizePhotoKey(skuKey)
+  );
+  if (!target) {
+    return { ok: false, error: "\u0422\u043E\u0432\u0430\u0440 \u043D\u0435 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u043E \u043D\u0430 \u0441\u043A\u043B\u0430\u0434\u0456 \u0421\u0422\u041E." };
+  }
+  const nextMap = { ...db.manualPrices || {} };
+  const keys = [
+    target.id?.trim(),
+    target.id?.trim().toLowerCase(),
+    target.sku?.trim().toUpperCase(),
+    target.sku?.trim().toLowerCase()
+  ].filter((k) => Boolean(k));
+  if (params.price === null || params.price <= 0) {
+    for (const k of keys) {
+      delete nextMap[k];
+    }
+  } else {
+    if (!Number.isFinite(params.price) || params.price > 1e7) {
+      return { ok: false, error: "\u0412\u043A\u0430\u0436\u0456\u0442\u044C \u043A\u043E\u0440\u0435\u043A\u0442\u043D\u0443 \u0446\u0456\u043D\u0443 \u0432 \u0433\u0440\u0438\u0432\u043D\u044F\u0445." };
+    }
+    const rounded = roundMoney(params.price);
+    if (target.id?.trim()) nextMap[target.id.trim()] = rounded;
+    if (target.sku?.trim()) nextMap[target.sku.trim().toUpperCase()] = rounded;
+  }
+  db.manualPrices = nextMap;
+  saveDb(db);
+  return {
+    ok: true,
+    items: getAdminWarehouseItems(),
+    publicWarehouseItems: getPublicWarehouseProducts(),
+    manualPrices: { ...db.manualPrices }
+  };
 }
 function setWarehouseItemPhoto(params) {
   const trimmed = (params.photoUrl || "").trim();
@@ -5677,6 +5795,7 @@ async function handler(req, res) {
         warehouseTotalInStock: totalInStock,
         warehouseLastSync: db.warehouseLastSync || null,
         productPhotos: getPublicProductPhotos(),
+        manualPrices: getManualPricesMap(),
         googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || "").trim(),
         laximoCatalogConfigured: Boolean(db.laximoApiUrl && db.laximoApiKey)
       });
@@ -6274,6 +6393,8 @@ async function handler(req, res) {
           db.warehouseScriptUrl = targetUrl;
           db.warehouseItems = applyStoredPhotosToSyncedWarehouse(items, db.warehousePhotos);
           db.warehouseLastSync = (/* @__PURE__ */ new Date()).toISOString();
+          const hadManualPrices = Object.keys(db.manualPrices || {}).length > 0;
+          clearManualPrices();
           saveDb(db);
           let sheetSaved = false;
           if (db.storeSheetScriptUrl) {
@@ -6295,14 +6416,16 @@ async function handler(req, res) {
             sheetSaved = whRes.ok;
           }
           const inStockCount = db.warehouseItems.filter((i) => i.stock > 0).length;
+          const clearedNote = hadManualPrices ? ", \u0442\u0438\u043C\u0447\u0430\u0441\u043E\u0432\u0456 \u0440\u0443\u0447\u043D\u0456 \u0446\u0456\u043D\u0438 \u043E\u0447\u0438\u0449\u0435\u043D\u043E" : "";
           sendJson(res, 200, {
             syncedCount: db.warehouseItems.length,
             inStockCount,
             warehouseLastSync: db.warehouseLastSync,
             sheetSaved,
+            manualPrices: {},
             warehouseItems: getAdminWarehouseItems(),
             publicWarehouseItems: getPublicWarehouseProducts(),
-            message: sheetSaved ? `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E \u0442\u0430 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u0432 Google \u0422\u0430\u0431\u043B\u0438\u0446\u0456 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443` : `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E (\u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u043F\u0440\u0438\u043A\u0440\u0456\u043F\u043B\u0435\u043D\u0456 \u0444\u043E\u0442\u043E)`,
+            message: sheetSaved ? `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E \u0442\u0430 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u0432 Google \u0422\u0430\u0431\u043B\u0438\u0446\u0456 \u043C\u0430\u0433\u0430\u0437\u0438\u043D\u0443${clearedNote}` : `\u0423\u0441\u043F\u0456\u0448\u043D\u043E \u0441\u0438\u043D\u0445\u0440\u043E\u043D\u0456\u0437\u043E\u0432\u0430\u043D\u043E ${inStockCount} \u043F\u043E\u0437\u0438\u0446\u0456\u0439 \u0437\u0456 \u0421\u043A\u043B\u0430\u0434\u0443 \u0421\u0422\u041E (\u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E \u043F\u0440\u0438\u043A\u0440\u0456\u043F\u043B\u0435\u043D\u0456 \u0444\u043E\u0442\u043E${clearedNote})`,
             settings: getAdminSettingsResponse(admin.id)
           });
         } catch {
@@ -6318,7 +6441,49 @@ async function handler(req, res) {
         sendJson(res, 200, {
           items: getAdminWarehouseItems(),
           warehouseLastSync: getDb().warehouseLastSync || null,
-          productPhotos: getPublicProductPhotos()
+          productPhotos: getPublicProductPhotos(),
+          manualPrices: getManualPricesMap()
+        });
+        return;
+      }
+      if (method === "PUT" && pathname === "/api/admin/warehouse-price") {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { error: bodyResult.error });
+          return;
+        }
+        const b = bodyResult.data;
+        const id = typeof b.id === "string" ? b.id.trim() : "";
+        const sku = typeof b.sku === "string" ? b.sku.trim() : "";
+        const rawPrice = b.price;
+        let parsedPrice = null;
+        if (rawPrice !== null && rawPrice !== void 0 && String(rawPrice).trim() !== "") {
+          const normalized = typeof rawPrice === "number" ? rawPrice : Number(String(rawPrice).replace(/\s+/g, "").replace(",", "."));
+          if (!Number.isFinite(normalized) || normalized < 0) {
+            sendJson(res, 400, { error: "\u0412\u043A\u0430\u0436\u0456\u0442\u044C \u043A\u043E\u0440\u0435\u043A\u0442\u043D\u0443 \u0446\u0456\u043D\u0443 \u0432 \u0433\u0440\u0438\u0432\u043D\u044F\u0445." });
+            return;
+          }
+          parsedPrice = normalized > 0 ? normalized : null;
+        }
+        const result = setWarehouseItemManualPrice({ id, sku, price: parsedPrice });
+        if (!result.ok) {
+          sendJson(res, 400, { error: result.error });
+          return;
+        }
+        const db = getDb();
+        let sheetSynced = false;
+        if (db.storeSheetScriptUrl) {
+          const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+          const saveRes = await saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(
+            () => ({ ok: false })
+          );
+          sheetSynced = saveRes.ok;
+        }
+        sendJson(res, 200, {
+          items: result.items,
+          publicWarehouseItems: result.publicWarehouseItems,
+          manualPrices: result.manualPrices,
+          sheetSynced
         });
         return;
       }

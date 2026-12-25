@@ -79,8 +79,6 @@ export function AdminView({
   // Settings draft state
   const [markupPercent, setMarkupPercent] = useState('0');
   const [shopMarkupPercent, setShopMarkupPercent] = useState('0');
-  const [shopCustomDiscountPercent, setShopCustomDiscountPercent] = useState('0');
-  const [shopCustomDiscountName, setShopCustomDiscountName] = useState('');
   const [storeSheetScriptUrl, setStoreSheetScriptUrl] = useState('');
   const [warehouseScriptUrl, setWarehouseScriptUrl] = useState('');
   const [uniqueTradeApiUrl, setUniqueTradeApiUrl] = useState('');
@@ -262,8 +260,6 @@ export function AdminView({
       });
       setMarkupPercent(String(s.markupPercent));
       setShopMarkupPercent(String(s.shopMarkupPercent ?? 0));
-      setShopCustomDiscountPercent(String(s.shopCustomDiscountPercent ?? 0));
-      setShopCustomDiscountName(s.shopCustomDiscountName || '');
       setStoreSheetScriptUrl(s.storeSheetScriptUrl || '');
       const serverWarehouseUrl = (s.warehouseScriptUrl || '').trim();
       setWarehouseScriptUrl(serverWarehouseUrl);
@@ -480,8 +476,8 @@ export function AdminView({
         body: JSON.stringify({
           markupPercent: Number(markupPercent),
           shopMarkupPercent: Number(shopMarkupPercent),
-          shopCustomDiscountPercent: Number(shopCustomDiscountPercent),
-          shopCustomDiscountName: shopCustomDiscountName.trim(),
+          shopCustomDiscountPercent: 0,
+          shopCustomDiscountName: '',
           storeSheetScriptUrl,
           warehouseScriptUrl,
           uniqueTradeApiUrl,
@@ -684,7 +680,9 @@ export function AdminView({
         }
       }
       // Immediately persist synced warehouse items and timestamp in localStorage
+      // and clear any temporary manual price overrides from the previous sync
       try {
+        localStorage.removeItem('cdc_manual_prices');
         if (freshPublicItems && freshPublicItems.length > 0) {
           localStorage.setItem(WAREHOUSE_ITEMS_KEY, JSON.stringify(freshPublicItems));
         } else if (freshAdminItems && freshAdminItems.length > 0) {
@@ -1050,21 +1048,12 @@ export function AdminView({
   const previewShopMarkup = Number.isFinite(Number(shopMarkupPercent))
     ? Math.max(-90, Math.min(500, Number(shopMarkupPercent)))
     : 0;
-  const previewCustomDiscountPct = Number.isFinite(Number(shopCustomDiscountPercent))
-    ? Math.max(0, Math.min(99, Number(shopCustomDiscountPercent)))
-    : 0;
   const exampleStoBasePrice = 2442;
   const exampleStoDiscountPct = 20;
   const exampleStoDiscountName = 'Різдвяна знижка';
   const exampleAdjustedBase = Math.round(exampleStoBasePrice * (1 + previewShopMarkup / 100) * 100) / 100;
-  const exampleActiveDiscountPct =
-    previewCustomDiscountPct > 0 ? previewCustomDiscountPct : exampleStoDiscountPct;
-  const exampleActiveDiscountName =
-    previewCustomDiscountPct > 0
-      ? shopCustomDiscountName.trim() || exampleStoDiscountName
-      : exampleStoDiscountName;
   const exampleFinalPrice =
-    Math.round(exampleAdjustedBase * (1 - exampleActiveDiscountPct / 100) * 100) / 100;
+    Math.round(exampleAdjustedBase * (1 - exampleStoDiscountPct / 100) * 100) / 100;
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -1717,66 +1706,33 @@ export function AdminView({
                 <div className="p-4 bg-[#F8FAFC] border border-[#E2E6EC] rounded-xl space-y-4">
                   <div>
                     <h3 className="text-sm font-bold text-[#111827]">
-                      1. Корекція цін власного Складу СТО
+                      1. Націнка / знижка магазину на товари Складу СТО (%)
                     </h3>
                     <p className="text-xs text-[#5B6472] mt-0.5">
-                      Автоматично перераховує базову (закреслену) та акційну ціни на вітрині і в Кошику без повторної синхронізації.
+                      Накладається пропорційно і на стару перекреслену ціну, і на фінальну акційну ціну. Бейдж акції СТО залишається без змін.
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label htmlFor="shop-markup-input" className="block text-xs font-medium text-[#374151] mb-1.5">
-                        Корекція базової ціни (+ націнка / − знижка)
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="shop-markup-input"
-                          type="number"
-                          min="-90"
-                          max="500"
-                          step="0.5"
-                          value={shopMarkupPercent}
-                          onChange={(e) => setShopMarkupPercent(e.target.value)}
-                          className="w-full px-3.5 py-2 pr-9 text-sm font-semibold tabular-nums bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                        />
-                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B]">%</span>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label htmlFor="shop-custom-discount-input" className="block text-xs font-medium text-[#374151] mb-1.5">
-                        Власна акція магазину (0 = знижка СТО)
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="shop-custom-discount-input"
-                          type="number"
-                          min="0"
-                          max="99"
-                          step="0.5"
-                          value={shopCustomDiscountPercent}
-                          onChange={(e) => setShopCustomDiscountPercent(e.target.value)}
-                          className="w-full px-3.5 py-2 pr-9 text-sm font-semibold tabular-nums bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                        />
-                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B]">%</span>
-                      </div>
-                    </div>
-                  </div>
-
                   <div>
-                    <label htmlFor="shop-custom-discount-name" className="block text-xs font-medium text-[#374151] mb-1.5">
-                      Назва власної акції магазину (необовʼязково)
+                    <label htmlFor="shop-markup-input" className="block text-xs font-medium text-[#374151] mb-1.5">
+                      Націнка / знижка магазину на товари Складу СТО (%)
                     </label>
-                    <input
-                      id="shop-custom-discount-name"
-                      type="text"
-                      maxLength={80}
-                      value={shopCustomDiscountName}
-                      onChange={(e) => setShopCustomDiscountName(e.target.value)}
-                      placeholder="Напр. Акція магазину CDC"
-                      className="w-full px-3.5 py-2 text-sm bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
-                    />
+                    <div className="relative max-w-[200px]">
+                      <input
+                        id="shop-markup-input"
+                        type="number"
+                        min="-90"
+                        max="500"
+                        step="0.5"
+                        value={shopMarkupPercent}
+                        onChange={(e) => setShopMarkupPercent(e.target.value)}
+                        className="w-full px-3.5 py-2 pr-9 text-sm font-semibold tabular-nums bg-white border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                      />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B]">%</span>
+                    </div>
+                    <p className="text-[11px] text-[#64748B] mt-1">
+                      Введіть додатне число для націнки (напр. <span className="font-mono">10</span>), відʼємне для знижки (напр. <span className="font-mono">-10</span>) або <span className="font-mono">0</span>.
+                    </p>
                   </div>
 
                   <div className="bg-white border border-[#E2E6EC] rounded-lg p-3 text-xs space-y-1">
@@ -1784,13 +1740,13 @@ export function AdminView({
                       Приклад для товару СТО {formatPriceUAH(exampleStoBasePrice)} (акція СТО -{exampleStoDiscountPct}%):
                     </p>
                     <p className="text-[#4B5563] tabular-nums">
-                      Нова базова ціна:{' '}
+                      Нова перекреслена ціна:{' '}
                       <span className="line-through text-[#94A3B8]">{formatPriceUAH(exampleAdjustedBase)}</span>
-                      {' → '}Ціна зі знижкою:{' '}
+                      {' → '}Фінальна ціна:{' '}
                       <span className="font-bold text-[#DC2626]">{formatPriceUAH(exampleFinalPrice)}</span>
                     </p>
                     <p className="text-[#64748B]">
-                      Бейдж: <span className="font-semibold text-[#DC2626]">-{Math.round(exampleActiveDiscountPct)}% · {exampleActiveDiscountName}</span>
+                      Бейдж: <span className="font-semibold text-[#DC2626]">-{exampleStoDiscountPct}% · {exampleStoDiscountName}</span>
                     </p>
                   </div>
                 </div>

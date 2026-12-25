@@ -20,6 +20,7 @@ import {
   applyStoredPhotosToSyncedWarehouse,
   authenticateAdminAsync,
   buildPersistedSettingsSnapshot,
+  clearManualPrices,
   createOrder,
   createStoBooking,
   deleteOrder,
@@ -29,6 +30,7 @@ import {
   getCustomerOrders,
   getCustomerProfilePublic,
   getDb,
+  getManualPricesMap,
   getPublicProductById,
   getPublicProductPhotos,
   getPublicWarehouseProducts,
@@ -42,6 +44,7 @@ import {
   resolveTelegramCredentials,
   saveDb,
   searchCatalog,
+  setWarehouseItemManualPrice,
   setWarehouseItemPhoto,
   syncStoreSettingsFromSheetIfNeeded,
   updateAdminAccountCredentials,
@@ -164,6 +167,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         warehouseTotalInStock: totalInStock,
         warehouseLastSync: db.warehouseLastSync || null,
         productPhotos: getPublicProductPhotos(),
+        manualPrices: getManualPricesMap(),
         googleOAuthClientId: (db.googleOAuthClientId || process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim(),
         laximoCatalogConfigured: Boolean(db.laximoApiUrl && db.laximoApiKey),
       });
@@ -884,6 +888,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           db.warehouseScriptUrl = targetUrl;
           db.warehouseItems = applyStoredPhotosToSyncedWarehouse(items, db.warehousePhotos);
           db.warehouseLastSync = new Date().toISOString();
+          const hadManualPrices = Object.keys(db.manualPrices || {}).length > 0;
+          clearManualPrices();
           saveDb(db);
           let sheetSaved = false;
           if (db.storeSheetScriptUrl) {
@@ -905,16 +911,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
             sheetSaved = whRes.ok;
           }
           const inStockCount = db.warehouseItems.filter((i) => i.stock > 0).length;
+          const clearedNote = hadManualPrices ? ', тимчасові ручні ціни очищено' : '';
           sendJson(res, 200, {
             syncedCount: db.warehouseItems.length,
             inStockCount,
             warehouseLastSync: db.warehouseLastSync,
             sheetSaved,
+            manualPrices: {},
             warehouseItems: getAdminWarehouseItems(),
             publicWarehouseItems: getPublicWarehouseProducts(),
             message: sheetSaved
-              ? `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО та збережено в Google Таблиці магазину`
-              : `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО (збережено прикріплені фото)`,
+              ? `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО та збережено в Google Таблиці магазину${clearedNote}`
+              : `Успішно синхронізовано ${inStockCount} позицій зі Складу СТО (збережено прикріплені фото${clearedNote})`,
             settings: getAdminSettingsResponse(admin.id),
           });
         } catch {
@@ -932,6 +940,53 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
           items: getAdminWarehouseItems(),
           warehouseLastSync: getDb().warehouseLastSync || null,
           productPhotos: getPublicProductPhotos(),
+          manualPrices: getManualPricesMap(),
+        });
+        return;
+      }
+
+      if (method === 'PUT' && pathname === '/api/admin/warehouse-price') {
+        const bodyResult = await readJsonBody(req);
+        if (!bodyResult.ok) {
+          sendJson(res, bodyResult.status, { error: bodyResult.error });
+          return;
+        }
+        const b = bodyResult.data;
+        const id = typeof b.id === 'string' ? b.id.trim() : '';
+        const sku = typeof b.sku === 'string' ? b.sku.trim() : '';
+        const rawPrice = b.price;
+        let parsedPrice: number | null = null;
+        if (rawPrice !== null && rawPrice !== undefined && String(rawPrice).trim() !== '') {
+          const normalized =
+            typeof rawPrice === 'number'
+              ? rawPrice
+              : Number(String(rawPrice).replace(/\s+/g, '').replace(',', '.'));
+          if (!Number.isFinite(normalized) || normalized < 0) {
+            sendJson(res, 400, { error: 'Вкажіть коректну ціну в гривнях.' });
+            return;
+          }
+          parsedPrice = normalized > 0 ? normalized : null;
+        }
+
+        const result = setWarehouseItemManualPrice({ id, sku, price: parsedPrice });
+        if (!result.ok) {
+          sendJson(res, 400, { error: result.error });
+          return;
+        }
+        const db = getDb();
+        let sheetSynced = false;
+        if (db.storeSheetScriptUrl) {
+          const snapshot = buildPersistedSettingsSnapshot({ includeAdminAccounts: false });
+          const saveRes = await saveSettingsToStoreSheet(db.storeSheetScriptUrl, snapshot).catch(
+            () => ({ ok: false as const })
+          );
+          sheetSynced = saveRes.ok;
+        }
+        sendJson(res, 200, {
+          items: result.items,
+          publicWarehouseItems: result.publicWarehouseItems,
+          manualPrices: result.manualPrices,
+          sheetSynced,
         });
         return;
       }

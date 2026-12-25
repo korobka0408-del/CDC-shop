@@ -347,6 +347,7 @@ export interface AdminWarehouseItem {
   baseSalePrice?: number;
   discountPercent?: number;
   discountTitle?: string;
+  manualPrice?: number;
   sourceImageUrl: string;
   customPhotoUrl: string;
   effectivePhotoUrl: string;

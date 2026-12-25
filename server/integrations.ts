@@ -891,6 +891,7 @@ export interface SheetStoreData {
   storefront?: Record<string, unknown>;
   productPhotos?: Record<string, unknown>;
   warehousePhotos?: Record<string, unknown>;
+  manualPrices?: Record<string, number>;
   warehouseItems?: InventoryRecord[];
   warehouseLastSync?: string;
   adminAccounts: SheetAdminAccountRow[];
@@ -987,6 +988,26 @@ export async function fetchStoreSheetData(
     const warehousePhotosObj =
       parseJsonFieldIfString(settingsObj.warehousePhotos) ||
       parseJsonFieldIfString(obj.warehousePhotos);
+
+    const rawManualPricesObj =
+      parseJsonFieldIfString(settingsObj.manualPrices) ||
+      parseJsonFieldIfString(obj.manualPrices);
+    let manualPrices: Record<string, number> | undefined;
+    if (rawManualPricesObj) {
+      manualPrices = {};
+      for (const [rawKey, rawVal] of Object.entries(rawManualPricesObj)) {
+        const key = rawKey.trim();
+        const num =
+          typeof rawVal === 'number'
+            ? rawVal
+            : typeof rawVal === 'string' && rawVal.trim() !== ''
+              ? Number(rawVal.replace(',', '.'))
+              : NaN;
+        if (key && Number.isFinite(num) && num > 0) {
+          manualPrices[key] = Math.round(num * 100) / 100;
+        }
+      }
+    }
 
     const rawAccounts =
       settingsObj.adminAccounts ??
@@ -1184,6 +1205,7 @@ export async function fetchStoreSheetData(
         storefront: storefrontObj,
         productPhotos: productPhotosObj,
         warehousePhotos: warehousePhotosObj,
+        manualPrices,
         warehouseItems: warehouseItems && warehouseItems.length > 0 ? warehouseItems : undefined,
         warehouseLastSync,
         adminAccounts,
