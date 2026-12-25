@@ -9,7 +9,7 @@ import {
   Settings,
   ShoppingCart,
   User,
-  Wrench,
+  Zap,
 } from 'lucide-react';
 import type { CustomerProfile, StorefrontConfig } from '../types';
 import type { SelectedCar } from '../utils/carCatalog';
@@ -168,16 +168,16 @@ export function Header({
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {!isAdminRoute ? (
               <>
-                {/* 1. STO Booking (Cherkasy) */}
+                {/* 1. Auto-electrician / Diagnostician Booking (Cherkasy) */}
                 <button
                   type="button"
                   onClick={onOpenStoBooking}
-                  title="Записатися на СТО (м. Черкаси)"
+                  title="Записатися до автоелектрика/діагноста (м. Черкаси)"
                   className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#111827] bg-[#F1F5F9] hover:bg-[#E2E8F0] active:scale-[0.99] rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] min-h-[38px] sm:min-h-[40px]"
                 >
-                  <Wrench className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                  <span className="hidden lg:inline">Записатися на СТО (м. Черкаси)</span>
-                  <span className="hidden sm:inline lg:hidden">СТО Черкаси</span>
+                  <Zap className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                  <span className="hidden lg:inline">Записатися до автоелектрика/діагноста (м. Черкаси)</span>
+                  <span className="hidden sm:inline lg:hidden">Автоелектрик</span>
                 </button>
 
                 {/* 2. Cart with counter */}

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Check, ShoppingCart, Truck, X } from 'lucide-react';
 import { CATEGORY_MAP, formatPriceUAH, getProductDiscountInfo, type PublicProduct } from '../types';
 import { resolveProductPhotoSrc } from '../utils/productPhotos';
@@ -11,6 +12,15 @@ interface ProductModalProps {
 }
 
 export function ProductModal({ product, productPhotos, onClose, onAddToCart }: ProductModalProps) {
+  useEffect(() => {
+    if (!product) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [product, onClose]);
+
   if (!product) return null;
 
   const category = CATEGORY_MAP[product.categoryId];
@@ -22,12 +32,11 @@ export function ProductModal({ product, productPhotos, onClose, onAddToCart }: P
       role="dialog"
       aria-modal="true"
       aria-labelledby="product-modal-title"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div
-        className="w-full max-w-3xl bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full max-w-3xl bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
         <div className="flex items-center justify-between px-6 py-4 border-b border-[#E2E6EC]">
           <div className="flex items-center gap-2 text-xs text-[#5B6472] min-w-0">
             <span className="truncate">{category?.title}</span>

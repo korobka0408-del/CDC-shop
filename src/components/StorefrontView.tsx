@@ -4,6 +4,7 @@ import {
   Car,
   Check,
   CreditCard,
+  ExternalLink,
   Loader2,
   Lock,
   MapPin,
@@ -26,6 +27,7 @@ import {
 } from '../types';
 import type { DynamicCatalogGroup, WarehouseGroupId } from '../utils/dynamicCatalog';
 import { hasForbiddenVinLetters, isValidVinInput, normalizeVinInput } from '../utils/vinClient';
+import { buildGoogleMapsUrl } from '../utils/maps';
 import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import { CdcMark } from './CdcMark';
 import { ProductVisual } from './ProductVisual';
@@ -925,7 +927,17 @@ export function StorefrontView({
               <div>
                 <h3 className="text-sm font-bold text-[#111827]">Самовивіз у м. {storefront.city}</h3>
                 <p className="text-sm text-[#5B6472] mt-1 leading-relaxed">
-                  {storefront.pickupAddress}. {storefront.workHours}.
+                  <a
+                    href={buildGoogleMapsUrl(storefront.pickupAddress)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Відкрити на Google Картах"
+                    className="inline-flex items-center gap-1 text-[#1D4ED8] hover:text-[#1E40AF] hover:underline cursor-pointer transition-colors"
+                  >
+                    <span>{storefront.pickupAddress}</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                  </a>
+                  . {storefront.workHours}.
                 </p>
               </div>
             </div>
@@ -998,7 +1010,19 @@ export function StorefrontView({
             </div>
             <div>
               <p className="text-sm font-semibold text-white mb-2.5">Графік та самовивіз</p>
-              <p className="text-sm text-[#CBD5E1]">{storefront.pickupAddress}</p>
+              <p className="text-sm text-[#CBD5E1]">
+                <a
+                  href={buildGoogleMapsUrl(storefront.pickupAddress)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Відкрити на Google Картах"
+                  className="inline-flex items-center gap-1.5 text-[#CBD5E1] hover:text-white hover:underline cursor-pointer transition-colors"
+                >
+                  <MapPin className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" />
+                  <span>{storefront.pickupAddress}</span>
+                  <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+                </a>
+              </p>
               <p className="text-xs text-[#94A3B8] mt-1.5">{storefront.workHours}</p>
             </div>
           </div>

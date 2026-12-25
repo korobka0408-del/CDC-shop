@@ -119,6 +119,15 @@ export function CustomerCabinetModal({
     setGarageMsg(null);
   }, [open, initialTab, customer]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open || !customer) return null;
 
   const persistGarage = async (nextGarage: CustomerGarageCar[], successText: string) => {
@@ -260,12 +269,11 @@ export function CustomerCabinetModal({
       role="dialog"
       aria-modal="true"
       aria-label="Кабінет покупця"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div
-        className="w-full max-w-2xl bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full max-w-2xl bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-[#E2E6EC] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <h2 className="text-lg font-bold text-[#111827] truncate">

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, MapPin, Phone, Wrench, X } from 'lucide-react';
+import { Calendar, CheckCircle2, ExternalLink, MapPin, Phone, X, Zap } from 'lucide-react';
 import type { ActiveVinVehicle, CustomerProfile, StorefrontConfig } from '../types';
 import { formatSelectedCarLabel, type SelectedCar } from '../utils/carCatalog';
+import { STUDIO_ADDRESS, buildGoogleMapsUrl } from '../utils/maps';
 
 interface StoBookingModalProps {
   open: boolean;
@@ -10,6 +11,24 @@ interface StoBookingModalProps {
   customer: CustomerProfile | null;
   selectedCar: SelectedCar | null;
   activeVin: ActiveVinVehicle | null;
+}
+
+/**
+ * Formats Ukrainian phone input into clean "(067) 000-00-00" mask without +38 prefix.
+ */
+function formatUaPhoneMask(raw: string): string {
+  let digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('380') && digits.length >= 12) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith('38') && digits.length === 12) {
+    digits = digits.slice(2);
+  }
+  digits = digits.slice(0, 10);
+  if (!digits) return '';
+  if (digits.length <= 3) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
+  if (digits.length <= 8) return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6, 8)}-${digits.slice(8, 10)}`;
 }
 
 export function StoBookingModal({
@@ -40,7 +59,7 @@ export function StoBookingModal({
           ? `${customer.firstName} ${customer.lastName}`.trim()
           : ''
     );
-    setPhone((prev) => (prev.trim() ? prev : customer?.phone || ''));
+    setPhone((prev) => (prev.trim() ? prev : formatUaPhoneMask(customer?.phone || '')));
     setVehicle((prev) => {
       if (prev.trim()) return prev;
       if (activeVin?.make || activeVin?.model) {
@@ -55,7 +74,26 @@ export function StoBookingModal({
     });
   }, [open, customer, selectedCar, activeVin]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (bookingId) {
+          setComment('');
+          setPreferredDate('');
+          setBookingId(null);
+        }
+        setError(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, bookingId, onClose]);
+
   if (!open) return null;
+
+  const studioMapsUrl = buildGoogleMapsUrl(STUDIO_ADDRESS);
 
   const todayStr = new Date().toISOString().split('T')[0];
 
@@ -103,22 +141,31 @@ export function StoBookingModal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Запис на СТО (м. Черкаси)"
-      onClick={handleResetAndClose}
+      aria-label="Записатися до автоелектрика/діагноста (м. Черкаси)"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) handleResetAndClose();
+      }}
     >
-      <div
-        className="w-full max-w-lg bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full max-w-lg bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="px-6 py-4 bg-[#12161C] text-white flex items-start justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-lg font-bold flex items-center gap-2">
-              <Wrench className="w-5 h-5 text-[#93C5FD] shrink-0" />
-              <span>Записатися на СТО (м. Черкаси)</span>
+            <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
+              <Zap className="w-5 h-5 text-[#93C5FD] shrink-0" />
+              <span>Записатися до автоелектрика/діагноста (м. Черкаси)</span>
             </h2>
-            <p className="text-xs text-[#CBD5E1] flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" />
-              <span>{storefront.pickupAddress || 'м. Черкаси, вул. Смілянська, 144/2'}</span>
+            <p className="text-xs text-[#CBD5E1] flex flex-wrap items-center gap-1.5">
+              <span>Студія автоелектрики Car Dream Custom ·</span>
+              <a
+                href={studioMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Відкрити на Google Картах"
+                className="inline-flex items-center gap-1 text-[#93C5FD] hover:text-white hover:underline cursor-pointer transition-colors"
+              >
+                <MapPin className="w-3.5 h-3.5 shrink-0" />
+                <span>{STUDIO_ADDRESS}</span>
+                <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+              </a>
             </p>
           </div>
           <button
@@ -138,12 +185,12 @@ export function StoBookingModal({
                 <CheckCircle2 className="w-8 h-8" />
               </div>
               <div className="space-y-1.5">
-                <h3 className="text-lg font-bold text-[#111827]">Заявку на СТО прийнято!</h3>
+                <h3 className="text-lg font-bold text-[#111827]">Заявку до автоелектрика прийнято!</h3>
                 <p className="text-sm text-[#4B5563]">
                   Номер запису: <span className="font-mono font-semibold text-[#111827]">{bookingId}</span>
                 </p>
                 <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-                  Адміністратор сервісу звʼяжеться з вами найближчим часом, щоб підтвердити точний час візиту.
+                  Адміністратор студії автоелектрики звʼяжеться з вами найближчим часом, щоб підтвердити точний час візиту.
                 </p>
               </div>
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
@@ -187,11 +234,13 @@ export function StoBookingModal({
                   <input
                     id="sto-phone"
                     type="tel"
+                    inputMode="tel"
                     required
+                    maxLength={15}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+38 (067) 000-00-00"
-                    className="w-full px-3 py-2 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
+                    onChange={(e) => setPhone(formatUaPhoneMask(e.target.value))}
+                    placeholder="(067) 000-00-00"
+                    className="w-full px-3 py-2 text-sm font-mono border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]"
                   />
                 </div>
               </div>
@@ -237,14 +286,14 @@ export function StoBookingModal({
                   rows={3}
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
-                  placeholder="Наприклад: заміна масла та фільтрів, діагностика ходової, заміна передніх колодок..."
+                  placeholder="Наприклад: комп'ютерна діагностика, пошук витоку струму, ремонт електропроводки, встановлення автосвітла..."
                   className="w-full px-3 py-2 text-sm border border-[#D1D5DB] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] resize-none"
                 />
               </div>
 
               <div className="text-[11px] text-[#64748B] flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 shrink-0 text-[#94A3B8]" />
-                <span>Графік роботи СТО: {storefront.workHours}</span>
+                <span>Графік роботи студії автоелектрики: Пн–Сб: 09:00–15:00</span>
               </div>
 
               {error && (
@@ -266,7 +315,7 @@ export function StoBookingModal({
                   disabled={submitting}
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg cursor-pointer transition-colors"
                 >
-                  <Wrench className="w-4 h-4" />
+                  <Zap className="w-4 h-4" />
                   <span>{submitting ? 'Надсилання...' : 'Надіслати заявку'}</span>
                 </button>
               </div>

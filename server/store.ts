@@ -158,8 +158,8 @@ const DEFAULT_STOREFRONT: StorefrontConfig = {
   phoneSecondary: '+38 (093) 204-15-70',
   email: 'sales@cardreamcustom.ua',
   city: 'Черкаси',
-  pickupAddress: 'м. Черкаси, вул. Смілянська, 144/2',
-  workHours: 'Пн–Пт: 08:30–18:30 · Сб: 09:00–15:00',
+  pickupAddress: 'м. Черкаси, вул. Благовісна, 370',
+  workHours: 'Пн–Сб: 09:00–15:00',
   ibanRecipient: 'ФОП Коробка Андрій Анатолійович',
   ibanCode: 'UA723052990000026006030212070',
   ibanEdrpou: '3301814731',
@@ -1232,7 +1232,7 @@ export async function createStoBooking(payload: StoBookingPayload): Promise<
   const [tgRes, sheetRes] = await Promise.all([
     sendTelegramAdminNotification(
       [
-        `🔧 НОВИЙ ЗАПИС НА СТО (ЧЕРКАСИ) — ${bookingId}`,
+        `⚡ НОВИЙ ЗАПИС ДО АВТОЕЛЕКТРИКА/ДІАГНОСТА (М. ЧЕРКАСИ) — ${bookingId}`,
         `👤 Ім'я: ${name}`,
         `📞 Телефон: ${phone}`,
         `🚗 Авто / держномер: ${vehicle}`,

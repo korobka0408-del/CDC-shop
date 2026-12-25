@@ -84,7 +84,9 @@ export function CatalogDrawer({
       {/* Backdrop */}
       <div
         className="absolute inset-0 bg-[#0F172A]/55 backdrop-blur-[2px]"
-        onClick={onClose}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
       />
 
       {/* Left slide-out Drawer — strictly populated with non-empty in-stock groups */}

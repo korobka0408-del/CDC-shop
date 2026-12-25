@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  ExternalLink,
+  MapPin,
   Minus,
   Plus,
   ShoppingBag,
@@ -28,6 +30,7 @@ import {
   type OrderConfirmation,
   type StorefrontConfig,
 } from '../types';
+import { buildGoogleMapsUrl } from '../utils/maps';
 import { resolveProductPhotoSrc } from '../utils/productPhotos';
 import {
   getCartShippingEstimate,
@@ -297,6 +300,18 @@ export function CartDrawer({
     };
   }, [open, step, authTab, googleOAuthClientId]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setError(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const subtotal = items.reduce((sum, it) => sum + it.product.price * it.quantity, 0);
@@ -459,12 +474,11 @@ export function CartDrawer({
       role="dialog"
       aria-modal="true"
       aria-label="Кошик замовлення"
-      onClick={handleClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
     >
-      <aside
-        className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl border-l border-[#E2E6EC]"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <aside className="w-full max-w-lg bg-white h-full flex flex-col shadow-2xl border-l border-[#E2E6EC]">
         <div className="px-6 py-4 border-b border-[#E2E6EC] flex items-center justify-between">
           <div>
             <h2 className="text-lg font-bold text-[#111827]">
@@ -917,8 +931,19 @@ export function CartDrawer({
               </div>
 
               {deliveryMethod === 'pickup-cherkasy' ? (
-                <p className="text-xs text-[#374151] bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg p-3">
-                  Пункт видачі: <span className="font-medium text-[#111827]">{storefront.pickupAddress}</span>
+                <p className="text-xs text-[#374151] bg-[#F6F7F9] border border-[#E2E6EC] rounded-lg p-3 leading-relaxed">
+                  Пункт видачі:{' '}
+                  <a
+                    href={buildGoogleMapsUrl(storefront.pickupAddress)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Відкрити на Google Картах"
+                    className="inline-flex items-center gap-1 font-medium text-[#1D4ED8] hover:text-[#1E40AF] hover:underline cursor-pointer transition-colors"
+                  >
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>{storefront.pickupAddress}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0 opacity-80" />
+                  </a>
                   <br />
                   {storefront.workHours}
                 </p>

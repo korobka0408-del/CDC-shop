@@ -165,6 +165,15 @@ export function CustomerAuthModal({
     };
   }, [open, tab, googleOAuthClientId]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -207,12 +216,11 @@ export function CustomerAuthModal({
       role="dialog"
       aria-modal="true"
       aria-label="Вхід або реєстрація покупця"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div
-        className="w-full max-w-md bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full max-w-md bg-white rounded-xl border border-[#E2E6EC] shadow-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-[#E2E6EC] flex items-center justify-between gap-4">
           <h2 className="text-lg font-bold text-[#111827]">Особистий кабінет покупця</h2>
           <button

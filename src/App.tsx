@@ -51,8 +51,8 @@ const DEFAULT_CONFIG: StorefrontConfig = {
   phoneSecondary: '+38 (093) 204-15-70',
   email: 'sales@cardreamcustom.ua',
   city: 'Черкаси',
-  pickupAddress: 'м. Черкаси, вул. Смілянська, 144/2',
-  workHours: 'Пн–Пт: 08:30–18:30 · Сб: 09:00–15:00',
+  pickupAddress: 'м. Черкаси, вул. Благовісна, 370',
+  workHours: 'Пн–Сб: 09:00–15:00',
   ibanRecipient: 'ФОП Коробка Андрій Анатолійович',
   ibanCode: 'UA723052990000026006030212070',
   ibanEdrpou: '3301814731',
@@ -153,12 +153,30 @@ function readCachedStorefront(): Partial<StorefrontConfig> | null {
   }
 }
 
+function normalizeLegacyWorkHours(hours?: string): string {
+  const clean = (hours || '').trim();
+  if (!clean || clean === 'Пн–Пт: 08:30–18:30 · Сб: 09:00–15:00') {
+    return DEFAULT_CONFIG.workHours;
+  }
+  return clean;
+}
+
+function normalizeLegacyPickupAddress(address?: string): string {
+  const clean = (address || '').trim();
+  if (!clean || clean === 'м. Черкаси, вул. Смілянська, 144/2') {
+    return DEFAULT_CONFIG.pickupAddress;
+  }
+  return clean;
+}
+
 function loadInitialStorefront(): StorefrontConfig {
   const cached = readCachedStorefront();
   if (!cached) return DEFAULT_CONFIG;
   return {
     ...DEFAULT_CONFIG,
     ...cached,
+    pickupAddress: normalizeLegacyPickupAddress(cached.pickupAddress),
+    workHours: normalizeLegacyWorkHours(cached.workHours),
     logoUrl: typeof cached.logoUrl === 'string' ? cached.logoUrl : '',
   };
 }
@@ -183,6 +201,8 @@ function mergeStorefrontPreservingSaved(incoming: StorefrontConfig): StorefrontC
       merged[key] = incomingVal || defaultVal;
     }
   }
+  merged.pickupAddress = normalizeLegacyPickupAddress(merged.pickupAddress);
+  merged.workHours = normalizeLegacyWorkHours(merged.workHours);
   return merged;
 }
 
