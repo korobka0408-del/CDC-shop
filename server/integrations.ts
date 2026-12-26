@@ -2084,9 +2084,9 @@ export async function queryUniqueTradeByArticles(params: {
     clearTimeout(timer);
   }
 
-  // 2) Fallback: bounded parallel single-article lookups (up to 15 articles)
+  // 2) Fallback: bounded parallel single-article lookups (first 15 unique articles)
   const fallbackTargets = uniqueArticles.slice(0, 15);
-  const batches = await Promise.all(
+  const settled = await Promise.allSettled(
     fallbackTargets.map(async (article) => {
       const { getSearchUrls } = buildUtrEndpoints(check.url, article, true);
       const searchRes = await executeUtrArticleSearch(
@@ -2101,8 +2101,9 @@ export async function queryUniqueTradeByArticles(params: {
   );
 
   const merged: InventoryRecord[] = [];
-  for (const list of batches) {
-    for (const item of list) {
+  for (const s of settled) {
+    if (s.status !== 'fulfilled') continue;
+    for (const item of s.value) {
       if (item.stock > 0 && item.wholesalePrice > 0) merged.push(item);
     }
   }
@@ -4472,7 +4473,7 @@ export async function testAutonovaConnection(params: {
 
   return {
     ok: true,
-    apiVersion: 'v6',
+    apiVersion: 'v7',
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,

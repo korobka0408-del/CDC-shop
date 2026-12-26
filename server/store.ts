@@ -2015,27 +2015,33 @@ async function getSupplierPool(params: {
   }
   const primaryTok = primaryQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  if (canQueryUtr && analogueCodeSet.size > 0) {
+  if (canQueryUtr && (analogueCodeSet.size > 0 || (params.isOemArticle && primaryTok.length >= 3))) {
     const alreadyCovered = new Set(
       utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
     );
     const missingArticles: string[] = [];
-    for (const d of discoveredArticles) {
-      const tok = normalizeSearchToken(d.article);
-      if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
-        alreadyCovered.add(tok);
-        missingArticles.push(d.article);
-      }
-      if (missingArticles.length >= 20) break;
+    const seenMissing = new Set<string>();
+    const pushMissing = (rawArticle: string) => {
+      const clean = (rawArticle || '').trim();
+      const tok = normalizeSearchToken(clean);
+      if (tok.length < 3 || seenMissing.has(tok) || alreadyCovered.has(tok)) return;
+      seenMissing.add(tok);
+      missingArticles.push(clean);
+    };
+
+    // Always include the original OEM article first (e.g. 06A115561B) if UTR initial search did not cover it
+    if (params.isOemArticle && primaryQuery.length >= 3) {
+      pushMissing(primaryQuery);
     }
-    if (missingArticles.length < 20) {
+
+    for (const d of discoveredArticles) {
+      pushMissing(d.article);
+      if (missingArticles.length >= 15) break;
+    }
+    if (missingArticles.length < 15) {
       for (const it of autonovaRes.items) {
-        const tok = normalizeSearchToken(it.sku);
-        if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
-          alreadyCovered.add(tok);
-          missingArticles.push(it.sku);
-        }
-        if (missingArticles.length >= 20) break;
+        pushMissing(it.sku);
+        if (missingArticles.length >= 15) break;
       }
     }
 

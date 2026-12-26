@@ -2882,7 +2882,7 @@ async function queryUniqueTradeByArticles(params) {
     clearTimeout(timer);
   }
   const fallbackTargets = uniqueArticles.slice(0, 15);
-  const batches = await Promise.all(
+  const settled = await Promise.allSettled(
     fallbackTargets.map(async (article) => {
       const { getSearchUrls } = buildUtrEndpoints(check.url, article, true);
       const searchRes = await executeUtrArticleSearch(
@@ -2896,8 +2896,9 @@ async function queryUniqueTradeByArticles(params) {
     })
   );
   const merged = [];
-  for (const list of batches) {
-    for (const item of list) {
+  for (const s of settled) {
+    if (s.status !== "fulfilled") continue;
+    for (const item of s.value) {
       if (item.stock > 0 && item.wholesalePrice > 0) merged.push(item);
     }
   }
@@ -4637,7 +4638,7 @@ async function testAutonovaConnection(params) {
   const priceResponseNote = !cleanClientId ? "ID \u043A\u043B\u0456\u0454\u043D\u0442\u0430 \u043D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u043E \u2014 \u0437\u0430\u043F\u0438\u0442 \u043F\u0435\u0440\u0441\u043E\u043D\u0430\u043B\u044C\u043D\u0438\u0445 \u0446\u0456\u043D \u043F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E" : priceStatuses.length === 0 ? "\u0423 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u0438\u0445 \u0430\u0440\u0442\u0438\u043A\u0443\u043B\u0456\u0432 \u0432\u0456\u0434\u0441\u0443\u0442\u043D\u0456\u0439 partId \u0434\u043B\u044F \u0437\u0430\u043F\u0438\u0442\u0443 \u0446\u0456\u043D" : `${priceNotes.join("; ") || `HTTP ${priceStatuses.join(", ")}`} \xB7 \u0430\u043D\u0430\u043B\u043E\u0433\u0456\u0432: ${uniqueAnalogueTokens.size}`;
   return {
     ok: true,
-    apiVersion: "v6",
+    apiVersion: "v7",
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,
@@ -7008,27 +7009,30 @@ async function getSupplierPool(params) {
     if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
   }
   const primaryTok = primaryQuery.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (canQueryUtr && analogueCodeSet.size > 0) {
+  if (canQueryUtr && (analogueCodeSet.size > 0 || params.isOemArticle && primaryTok.length >= 3)) {
     const alreadyCovered = new Set(
       utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
     );
     const missingArticles = [];
-    for (const d of discoveredArticles) {
-      const tok = normalizeSearchToken(d.article);
-      if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
-        alreadyCovered.add(tok);
-        missingArticles.push(d.article);
-      }
-      if (missingArticles.length >= 20) break;
+    const seenMissing = /* @__PURE__ */ new Set();
+    const pushMissing = (rawArticle) => {
+      const clean = (rawArticle || "").trim();
+      const tok = normalizeSearchToken(clean);
+      if (tok.length < 3 || seenMissing.has(tok) || alreadyCovered.has(tok)) return;
+      seenMissing.add(tok);
+      missingArticles.push(clean);
+    };
+    if (params.isOemArticle && primaryQuery.length >= 3) {
+      pushMissing(primaryQuery);
     }
-    if (missingArticles.length < 20) {
+    for (const d of discoveredArticles) {
+      pushMissing(d.article);
+      if (missingArticles.length >= 15) break;
+    }
+    if (missingArticles.length < 15) {
       for (const it of autonovaRes.items) {
-        const tok = normalizeSearchToken(it.sku);
-        if (tok.length >= 3 && tok !== primaryTok && !alreadyCovered.has(tok)) {
-          alreadyCovered.add(tok);
-          missingArticles.push(it.sku);
-        }
-        if (missingArticles.length >= 20) break;
+        pushMissing(it.sku);
+        if (missingArticles.length >= 15) break;
       }
     }
     if (missingArticles.length > 0) {
@@ -8319,7 +8323,7 @@ async function handler(req, res) {
         if (!diag.ok) {
           sendJson(res, 502, {
             ok: false,
-            apiVersion: diag.apiVersion || "v6",
+            apiVersion: diag.apiVersion || "v7",
             query,
             error: diag.error || "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0438 \u0437\u02BC\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0437 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414.",
             authStatus: diag.authStatus,
@@ -8336,7 +8340,7 @@ async function handler(req, res) {
         const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
         sendJson(res, 200, {
           ok: true,
-          apiVersion: diag.apiVersion || "v6",
+          apiVersion: diag.apiVersion || "v7",
           query,
           authStatus: diag.authStatus,
           catalogStatus: diag.catalogStatus ?? 200,
