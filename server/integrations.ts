@@ -1279,11 +1279,12 @@ export const UTR_ORIGIN = 'https://' + 'order24-api.utr.ua';
 export const UTR_BASE = UTR_ORIGIN;
 export const AND_TOKEN_URL =
   'https://' + 'auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token';
-export const AND_API_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1/wares';
+export const AND_AUTH_URL = 'https://' + 'api.autonovad.ua/dev/api/v1/auth/token';
+export const AND_WARES_URL = 'https://' + 'api.autonovad.ua/dev/api/v1/wares';
+export const AND_API_BASE = AND_WARES_URL;
 export const AUTONOVA_AUTH = AND_TOKEN_URL;
 export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
-const AUTONOVA_API_AUTH_FALLBACK =
-  'https://' + 'api.autonovad.ua/dev/api/v1/auth/token';
+const AUTONOVA_API_AUTH_FALLBACK = AND_AUTH_URL;
 const AUTONOVA_KEYCLOAK_CLIENT_ID = 'and-gateway-swagger-client';
 const DEFAULT_AUTONOVA_CLIENT_ID = '80761';
 
@@ -1695,7 +1696,7 @@ async function executeUtrArticleSearch(
 
   // 1) Primary CRM STO method: POST https://order24-api.utr.ua/api/search
   // For OEM articles keep pure article token; for Ukrainian text queries send clean space-separated keywords (without "для", "(2012)", "· Електро").
-  const upperSearchTerm = isOemArticle ? searchTerm.trim().toUpperCase() : searchTerm.trim();
+  const upperSearchTerm = isOemArticle ? extractPureArticle(searchTerm) : searchTerm.trim();
   const postBodies: Array<Record<string, unknown>> = isOemArticle
     ? [
         {
@@ -3147,10 +3148,18 @@ function dedupeAutonovaRecords(records: InventoryRecord[]): InventoryRecord[] {
       byKey.set(key, rec);
       continue;
     }
+    const recLocalFast = rec.deliveryDaysMin <= 1;
+    const existingLocalFast = existing.deliveryDaysMin <= 1;
     const isBetter =
-      rec.wholesalePrice < existing.wholesalePrice ||
-      (rec.wholesalePrice === existing.wholesalePrice &&
-        rec.deliveryDaysMin < existing.deliveryDaysMin);
+      (recLocalFast && !existingLocalFast) ||
+      (recLocalFast === existingLocalFast &&
+        (rec.deliveryDaysMin === 0 && existing.deliveryDaysMin > 0
+          ? true
+          : rec.deliveryDaysMin > 0 && existing.deliveryDaysMin === 0
+            ? false
+            : rec.wholesalePrice < existing.wholesalePrice ||
+              (rec.wholesalePrice === existing.wholesalePrice &&
+                rec.deliveryDaysMin < existing.deliveryDaysMin)));
     if (isBetter) {
       if (!rec.image && existing.image) rec.image = existing.image;
       byKey.set(key, rec);
@@ -4007,7 +4016,12 @@ async function fetchAutonovaClientPartOffers(params: {
         imageUrl: entry.imageUrl,
         price: effPrice,
         stock: entry.stock,
-        deliveryDays: entry.deliveryDays || known?.days || 2,
+        deliveryDays:
+          isLocalCherkasyBranch(entry.warehouseName) || entry.deliveryDays === 0
+            ? 0
+            : entry.deliveryDays > 0
+              ? entry.deliveryDays
+              : known?.days ?? 2,
         warehouseName: entry.warehouseName,
         isAnalogue: Boolean(
           fallbackRootSku && entryNorm && entryNorm !== fallbackRootSku
@@ -4138,7 +4152,7 @@ export async function testAutonovaConnection(params: {
   const cleanLogin = params.login.trim();
   const cleanPassword = params.password;
   const cleanClientId = resolveAutonovaClientId(params.clientId);
-  const articleToken = (params.query.trim() || '06A115561B').replace(/\s+/g, '');
+  const articleToken = extractPureArticle(params.query.trim() || '06A115561B');
 
   if (!cleanLogin || !cleanPassword) {
     return {
@@ -4419,7 +4433,7 @@ export async function testAutonovaConnection(params: {
 
   return {
     ok: true,
-    apiVersion: 'v3',
+    apiVersion: 'v4',
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,

@@ -43,6 +43,7 @@ import {
   normalizeVinInput,
   vinInfoToActiveVehicle,
 } from './utils/vinClient';
+import { isOemArticleCode, normalizeOemSearchInput } from './utils/textEncoding';
 import { searchAutotechnicsDb } from './utils/autotechnicsDb';
 
 const DEFAULT_CONFIG: StorefrontConfig = {
@@ -546,13 +547,7 @@ export default function App() {
   }, []);
 
   const isClientOemArticle = useCallback((raw: string): boolean => {
-    const cleaned = raw.trim().replace(/^[«»"']+|[«»"']+$/g, '').trim();
-    if (!cleaned || /[а-яіїєґёыэъ]/i.test(cleaned) || !/\d/.test(cleaned)) return false;
-    if (!/^[A-Za-z0-9][A-Za-z0-9\-_./\s]*$/.test(cleaned)) return false;
-    const compact = cleaned.replace(/[\s\-_./]+/g, '');
-    if (compact.length < 3 || compact.length > 28) return false;
-    const words = cleaned.split(/\s+/).filter(Boolean);
-    return words.length === 1 || (words.length <= 4 && words.every((w) => /^[A-Za-z0-9\-_./]{1,6}$/.test(w)));
+    return isOemArticleCode(raw);
   }, []);
 
   const fetchSearch = useCallback(
@@ -578,8 +573,11 @@ export default function App() {
         setVinError(null);
       }
 
+      // Normalize Cyrillic look-alike letters in OEM articles (e.g. О6А115561В -> 06A115561B)
+      const normalizedQ = isVinSearch ? trimmedQ : normalizeOemSearchInput(trimmedQ);
+
       // Resolve vehicle make/model ONLY (never year or "· Електро") for text queries
-      const isArticleQuery = isClientOemArticle(trimmedQ);
+      const isArticleQuery = !isVinSearch && isClientOemArticle(normalizedQ);
       let activeVehicle: { make?: string; model?: string } | null = null;
       if (!isVinSearch && !isArticleQuery && trimmedQ) {
         if (options?.vehicle !== undefined) {
@@ -601,7 +599,7 @@ export default function App() {
       setSearchError(null);
       try {
         const params = new URLSearchParams();
-        const searchQueryForApi = isArticleQuery ? trimmedQ.toUpperCase() : trimmedQ;
+        const searchQueryForApi = isArticleQuery ? normalizedQ.toUpperCase() : normalizedQ;
         if (searchQueryForApi) params.set('q', searchQueryForApi);
         if (category !== 'all') params.set('category', category);
         if (group !== 'all') params.set('group', group);

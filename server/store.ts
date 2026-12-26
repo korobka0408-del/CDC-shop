@@ -2226,8 +2226,9 @@ export async function searchCatalog(options: {
       if (!rec.image && existing.image) rec.image = existing.image;
       supplierByKey.set(brandSkuKey, rec);
     } else if (
-      rec.wholesalePrice < existing.wholesalePrice ||
-      (rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin)
+      !(existing.deliveryDaysMin <= 1 && rec.deliveryDaysMin > 1) &&
+      (rec.wholesalePrice < existing.wholesalePrice ||
+        (rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin))
     ) {
       if (!rec.image && existing.image) rec.image = existing.image;
       supplierByKey.set(brandSkuKey, rec);

@@ -1099,8 +1099,45 @@ function cleanVehicleToken(raw) {
   });
   return words.join(" ").trim();
 }
+var NON_HOMOGLYPH_CYRILLIC_RE = /[БГДЄЖЗИЙЇЛПФЦЧШЩЬЮЯҐЁЫЭЪ]/i;
+function fixOemHomoglyphs(raw) {
+  const upper = (raw || "").toUpperCase();
+  const mapped = upper.replace(/А/g, "A").replace(/В/g, "B").replace(/С/g, "C").replace(/Е/g, "E").replace(/І/g, "I").replace(/К/g, "K").replace(/М/g, "M").replace(/Н/g, "H").replace(/Р/g, "P").replace(/Т/g, "T").replace(/Х/g, "X");
+  let out = "";
+  for (let i = 0; i < mapped.length; i += 1) {
+    const ch = mapped[i];
+    if (ch === "\u041E") {
+      const prev = i > 0 ? mapped[i - 1] : "";
+      const next = i < mapped.length - 1 ? mapped[i + 1] : "";
+      const adjacentDigit = prev >= "0" && prev <= "9" || next >= "0" && next <= "9";
+      out += adjacentDigit ? "0" : "O";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+function normalizeOemSearchInput(raw) {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  const unwrapped = trimmed.replace(/^[«»"']+|[«»"']+$/g, "").trim();
+  if (!unwrapped || !DIGIT_RE.test(unwrapped) || NON_HOMOGLYPH_CYRILLIC_RE.test(unwrapped)) {
+    return trimmed;
+  }
+  const fixed = fixOemHomoglyphs(unwrapped);
+  if (CYRILLIC_RE2.test(fixed) || !ASCII_ARTICLE_RE.test(fixed)) {
+    return trimmed;
+  }
+  const compact = fixed.replace(/[\s\-_./]+/g, "");
+  if (compact.length < 3 || compact.length > 28) {
+    return trimmed;
+  }
+  const words = fixed.split(/\s+/).filter(Boolean);
+  const looksLikeArticle = words.length === 1 || words.length <= 4 && words.every((w) => /^[A-Z0-9\-_./]{1,6}$/.test(w));
+  return looksLikeArticle ? fixed : trimmed;
+}
 function isOemArticleQuery(raw) {
-  const cleaned = raw.trim().replace(/^[«»"']+|[«»"']+$/g, "").trim();
+  const cleaned = normalizeOemSearchInput(raw).replace(/^[«»"']+|[«»"']+$/g, "").trim();
   if (!cleaned) return false;
   if (CYRILLIC_RE2.test(cleaned)) return false;
   if (!DIGIT_RE.test(cleaned)) return false;
@@ -1120,7 +1157,7 @@ function isOemArticleQuery(raw) {
 function extractPureArticle(raw) {
   const stripped = stripQueryNoise(raw);
   const candidate = stripped || raw.trim();
-  return candidate.replace(/[\s,;"'«»]+/g, "").toUpperCase();
+  return fixOemHomoglyphs(candidate).replace(/[\s,;"'«»]+/g, "").toUpperCase();
 }
 function stemWord(raw) {
   const w = raw.toLowerCase().trim();
@@ -2227,10 +2264,12 @@ var UTR_USER_AGENT = "CarDreamCustomShop/1.0";
 var UTR_ORIGIN = "https://order24-api.utr.ua";
 var UTR_BASE = UTR_ORIGIN;
 var AND_TOKEN_URL = "https://auth.autonovad.ua/realms/AutonovaD/protocol/openid-connect/token";
-var AND_API_BASE = "https://api.autonovad.ua/dev/api/v1/wares";
+var AND_AUTH_URL = "https://api.autonovad.ua/dev/api/v1/auth/token";
+var AND_WARES_URL = "https://api.autonovad.ua/dev/api/v1/wares";
+var AND_API_BASE = AND_WARES_URL;
 var AUTONOVA_AUTH = AND_TOKEN_URL;
 var AUTONOVA_BASE = "https://api.autonovad.ua/dev/api/v1";
-var AUTONOVA_API_AUTH_FALLBACK = "https://api.autonovad.ua/dev/api/v1/auth/token";
+var AUTONOVA_API_AUTH_FALLBACK = AND_AUTH_URL;
 var AUTONOVA_KEYCLOAK_CLIENT_ID = "and-gateway-swagger-client";
 var DEFAULT_AUTONOVA_CLIENT_ID = "80761";
 function resolveAutonovaClientId(raw) {
@@ -2533,7 +2572,7 @@ async function executeUtrArticleSearch(postSearchUrl, getSearchUrls, bearer, sea
   let lastError = "";
   let lastTotalRows = 0;
   let lastEndpoint = "";
-  const upperSearchTerm = isOemArticle ? searchTerm.trim().toUpperCase() : searchTerm.trim();
+  const upperSearchTerm = isOemArticle ? extractPureArticle(searchTerm) : searchTerm.trim();
   const postBodies = isOemArticle ? [
     {
       q: upperSearchTerm,
@@ -3619,7 +3658,9 @@ function dedupeAutonovaRecords(records) {
       byKey.set(key, rec);
       continue;
     }
-    const isBetter = rec.wholesalePrice < existing.wholesalePrice || rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin;
+    const recLocalFast = rec.deliveryDaysMin <= 1;
+    const existingLocalFast = existing.deliveryDaysMin <= 1;
+    const isBetter = recLocalFast && !existingLocalFast || recLocalFast === existingLocalFast && (rec.deliveryDaysMin === 0 && existing.deliveryDaysMin > 0 ? true : rec.deliveryDaysMin > 0 && existing.deliveryDaysMin === 0 ? false : rec.wholesalePrice < existing.wholesalePrice || rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin);
     if (isBetter) {
       if (!rec.image && existing.image) rec.image = existing.image;
       byKey.set(key, rec);
@@ -4217,7 +4258,7 @@ async function fetchAutonovaClientPartOffers(params) {
         imageUrl: entry.imageUrl,
         price: effPrice,
         stock: entry.stock,
-        deliveryDays: entry.deliveryDays || known?.days || 2,
+        deliveryDays: isLocalCherkasyBranch(entry.warehouseName) || entry.deliveryDays === 0 ? 0 : entry.deliveryDays > 0 ? entry.deliveryDays : known?.days ?? 2,
         warehouseName: entry.warehouseName,
         isAnalogue: Boolean(
           fallbackRootSku && entryNorm && entryNorm !== fallbackRootSku
@@ -4317,7 +4358,7 @@ async function testAutonovaConnection(params) {
   const cleanLogin = params.login.trim();
   const cleanPassword = params.password;
   const cleanClientId = resolveAutonovaClientId(params.clientId);
-  const articleToken = (params.query.trim() || "06A115561B").replace(/\s+/g, "");
+  const articleToken = extractPureArticle(params.query.trim() || "06A115561B");
   if (!cleanLogin || !cleanPassword) {
     return {
       ok: false,
@@ -4566,7 +4607,7 @@ async function testAutonovaConnection(params) {
   const priceResponseNote = !cleanClientId ? "ID \u043A\u043B\u0456\u0454\u043D\u0442\u0430 \u043D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u043E \u2014 \u0437\u0430\u043F\u0438\u0442 \u043F\u0435\u0440\u0441\u043E\u043D\u0430\u043B\u044C\u043D\u0438\u0445 \u0446\u0456\u043D \u043F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E" : priceStatuses.length === 0 ? "\u0423 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u0438\u0445 \u0430\u0440\u0442\u0438\u043A\u0443\u043B\u0456\u0432 \u0432\u0456\u0434\u0441\u0443\u0442\u043D\u0456\u0439 partId \u0434\u043B\u044F \u0437\u0430\u043F\u0438\u0442\u0443 \u0446\u0456\u043D" : `${priceNotes.join("; ") || `HTTP ${priceStatuses.join(", ")}`} \xB7 \u0430\u043D\u0430\u043B\u043E\u0433\u0456\u0432: ${uniqueAnalogueTokens.size}`;
   return {
     ok: true,
-    apiVersion: "v3",
+    apiVersion: "v4",
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,
@@ -7106,7 +7147,7 @@ async function searchCatalog(options) {
     } else if (rec.deliveryDaysMin < existing.deliveryDaysMin && rec.deliveryDaysMin <= 1 && existing.deliveryDaysMin > 1) {
       if (!rec.image && existing.image) rec.image = existing.image;
       supplierByKey.set(brandSkuKey, rec);
-    } else if (rec.wholesalePrice < existing.wholesalePrice || rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin) {
+    } else if (!(existing.deliveryDaysMin <= 1 && rec.deliveryDaysMin > 1) && (rec.wholesalePrice < existing.wholesalePrice || rec.wholesalePrice === existing.wholesalePrice && rec.deliveryDaysMin < existing.deliveryDaysMin)) {
       if (!rec.image && existing.image) rec.image = existing.image;
       supplierByKey.set(brandSkuKey, rec);
     } else if (!existing.image && rec.image) {
@@ -8277,7 +8318,7 @@ async function handler(req, res) {
         if (!diag.ok) {
           sendJson(res, 502, {
             ok: false,
-            apiVersion: diag.apiVersion || "v3",
+            apiVersion: diag.apiVersion || "v4",
             query,
             error: diag.error || "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0438 \u0437\u02BC\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0437 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414.",
             authStatus: diag.authStatus,
@@ -8294,7 +8335,7 @@ async function handler(req, res) {
         const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
         sendJson(res, 200, {
           ok: true,
-          apiVersion: diag.apiVersion || "v3",
+          apiVersion: diag.apiVersion || "v4",
           query,
           authStatus: diag.authStatus,
           catalogStatus: diag.catalogStatus ?? 200,

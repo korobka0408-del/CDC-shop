@@ -377,12 +377,77 @@ export function cleanVehicleToken(raw?: string | null): string {
   return words.join(' ').trim();
 }
 
+const NON_HOMOGLYPH_CYRILLIC_RE = /[БГДЄЖЗИЙЇЛПФЦЧШЩЬЮЯҐЁЫЭЪ]/i;
+
+/**
+ * Replaces Cyrillic look-alike letters in an uppercase OEM article candidate with Latin/digit equivalents:
+ * А->A, В->B, С->C, Е->E, І->I, К->K, М->M, Н->H, О->0 (adjacent to a digit, else O), Р->P, Т->T, Х->X.
+ */
+export function fixOemHomoglyphs(raw: string): string {
+  const upper = (raw || '').toUpperCase();
+  const mapped = upper
+    .replace(/А/g, 'A')
+    .replace(/В/g, 'B')
+    .replace(/С/g, 'C')
+    .replace(/Е/g, 'E')
+    .replace(/І/g, 'I')
+    .replace(/К/g, 'K')
+    .replace(/М/g, 'M')
+    .replace(/Н/g, 'H')
+    .replace(/Р/g, 'P')
+    .replace(/Т/g, 'T')
+    .replace(/Х/g, 'X');
+
+  let out = '';
+  for (let i = 0; i < mapped.length; i += 1) {
+    const ch = mapped[i];
+    if (ch === 'О') {
+      const prev = i > 0 ? mapped[i - 1] : '';
+      const next = i < mapped.length - 1 ? mapped[i + 1] : '';
+      const adjacentDigit = (prev >= '0' && prev <= '9') || (next >= '0' && next <= '9');
+      out += adjacentDigit ? '0' : 'O';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Uppercases and fixes Cyrillic homoglyphs ONLY when the input looks like an OEM article code
+ * (no non-homoglyph Cyrillic letters, contains at least one digit, valid article token structure).
+ * Regular Ukrainian/Russian text queries like "фільтр салону" or "олива 5W-30" are returned unchanged.
+ */
+export function normalizeOemSearchInput(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const unwrapped = trimmed.replace(/^[«»"']+|[«»"']+$/g, '').trim();
+  if (!unwrapped || !DIGIT_RE.test(unwrapped) || NON_HOMOGLYPH_CYRILLIC_RE.test(unwrapped)) {
+    return trimmed;
+  }
+  const fixed = fixOemHomoglyphs(unwrapped);
+  if (CYRILLIC_RE.test(fixed) || !ASCII_ARTICLE_RE.test(fixed)) {
+    return trimmed;
+  }
+  const compact = fixed.replace(/[\s\-_./]+/g, '');
+  if (compact.length < 3 || compact.length > 28) {
+    return trimmed;
+  }
+  const words = fixed.split(/\s+/).filter(Boolean);
+  const looksLikeArticle =
+    words.length === 1 ||
+    (words.length <= 4 && words.every((w) => /^[A-Z0-9\-_./]{1,6}$/.test(w)));
+  return looksLikeArticle ? fixed : trimmed;
+}
+
 /**
  * Detects whether a query is a direct OEM / aftermarket article number
- * (e.g. "WP2068", "AHC306", "VKDY331047", "04465-02220", "HU7008z", "1K0 698 151 A").
+ * (e.g. "WP2068", "О6А115561В" -> "06A115561B", "AHC306", "04465-02220", "1K0 698 151 A").
  */
 export function isOemArticleQuery(raw: string): boolean {
-  const cleaned = raw.trim().replace(/^[«»"']+|[«»"']+$/g, '').trim();
+  const cleaned = normalizeOemSearchInput(raw)
+    .replace(/^[«»"']+|[«»"']+$/g, '')
+    .trim();
   if (!cleaned) return false;
   if (CYRILLIC_RE.test(cleaned)) return false;
   if (!DIGIT_RE.test(cleaned)) return false;
@@ -405,12 +470,13 @@ export function isOemArticleQuery(raw: string): boolean {
 }
 
 /**
- * Cleans an OEM article to send directly to supplier APIs without spaces or noise.
+ * Cleans an OEM article (uppercasing and replacing Cyrillic homoglyphs) to send directly
+ * to supplier APIs without spaces or noise.
  */
 export function extractPureArticle(raw: string): string {
   const stripped = stripQueryNoise(raw);
   const candidate = stripped || raw.trim();
-  return candidate.replace(/[\s,;"'«»]+/g, '').toUpperCase();
+  return fixOemHomoglyphs(candidate).replace(/[\s,;"'«»]+/g, '').toUpperCase();
 }
 
 /**

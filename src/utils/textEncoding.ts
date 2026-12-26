@@ -317,3 +317,86 @@ export function decodeCsvArrayBuffer(buffer: ArrayBuffer): {
 
   return { text: rawUtf8, encoding: 'utf-8' };
 }
+
+const NON_HOMOGLYPH_CYRILLIC_RE = /[БГДЄЖЗИЙЇЛПФЦЧШЩЬЮЯҐЁЫЭЪ]/i;
+const HOMOGLYPH_CYRILLIC_RE = /[а-яіїєґёыэъ]/i;
+const OEM_DIGIT_RE = /\d/;
+const OEM_ASCII_RE = /^[A-Z0-9][A-Z0-9\-_./\s]*$/;
+
+/**
+ * Converts Cyrillic look-alike characters in an OEM article to Latin letters and digits:
+ * А->A, В->B, С->C, Е->E, І->I, К->K, М->M, Н->H, О->0 (when before/after a digit, else O), Р->P, Т->T, Х->X.
+ */
+export function fixOemHomoglyphs(raw: string): string {
+  const upper = (raw || '').toUpperCase();
+  const mapped = upper
+    .replace(/А/g, 'A')
+    .replace(/В/g, 'B')
+    .replace(/С/g, 'C')
+    .replace(/Е/g, 'E')
+    .replace(/І/g, 'I')
+    .replace(/К/g, 'K')
+    .replace(/М/g, 'M')
+    .replace(/Н/g, 'H')
+    .replace(/Р/g, 'P')
+    .replace(/Т/g, 'T')
+    .replace(/Х/g, 'X');
+
+  let out = '';
+  for (let i = 0; i < mapped.length; i += 1) {
+    const ch = mapped[i];
+    if (ch === 'О') {
+      const prev = i > 0 ? mapped[i - 1] : '';
+      const next = i < mapped.length - 1 ? mapped[i + 1] : '';
+      const adjacentDigit = (prev >= '0' && prev <= '9') || (next >= '0' && next <= '9');
+      out += adjacentDigit ? '0' : 'O';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Uppercases and fixes Cyrillic homoglyphs ONLY when the input looks like an OEM article code
+ * (e.g. "О6А115561В" -> "06A115561B"). Regular text phrases like "фільтр салону" stay untouched.
+ */
+export function normalizeOemSearchInput(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const unwrapped = trimmed.replace(/^[«»"']+|[«»"']+$/g, '').trim();
+  if (!unwrapped || !OEM_DIGIT_RE.test(unwrapped) || NON_HOMOGLYPH_CYRILLIC_RE.test(unwrapped)) {
+    return trimmed;
+  }
+  const fixed = fixOemHomoglyphs(unwrapped);
+  if (HOMOGLYPH_CYRILLIC_RE.test(fixed) || !OEM_ASCII_RE.test(fixed)) {
+    return trimmed;
+  }
+  const compact = fixed.replace(/[\s\-_./]+/g, '');
+  if (compact.length < 3 || compact.length > 28) {
+    return trimmed;
+  }
+  const words = fixed.split(/\s+/).filter(Boolean);
+  const looksLikeArticle =
+    words.length === 1 ||
+    (words.length <= 4 && words.every((w) => /^[A-Z0-9\-_./]{1,6}$/.test(w)));
+  return looksLikeArticle ? fixed : trimmed;
+}
+
+export function isOemArticleCode(raw: string): boolean {
+  const cleaned = normalizeOemSearchInput(raw)
+    .replace(/^[«»"']+|[«»"']+$/g, '')
+    .trim();
+  if (!cleaned || HOMOGLYPH_CYRILLIC_RE.test(cleaned) || !OEM_DIGIT_RE.test(cleaned)) {
+    return false;
+  }
+  if (!OEM_ASCII_RE.test(cleaned)) return false;
+  const compact = cleaned.replace(/[\s\-_./]+/g, '');
+  if (compact.length < 3 || compact.length > 28) return false;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  return (
+    words.length === 1 ||
+    (words.length <= 4 && words.every((w) => /^[A-Z0-9\-_./]{1,6}$/.test(w)))
+  );
+}
+

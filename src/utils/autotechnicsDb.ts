@@ -1,5 +1,5 @@
 import type { CategoryId, PublicProduct } from '../types';
-import { decodeCsvArrayBuffer, fixMojibakeText } from './textEncoding';
+import { decodeCsvArrayBuffer, fixMojibakeText, normalizeOemSearchInput } from './textEncoding';
 
 export { fixMojibakeText };
 
@@ -36,7 +36,7 @@ export interface AutotechnicsDbSummary {
 }
 
 function normalizeCode(value: string): string {
-  return (value || '').toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
+  return normalizeOemSearchInput(value).toUpperCase().replace(/[^A-Z0-9А-ЯІЇЄҐ]/g, '');
 }
 
 function toNumber(raw: string): number {
