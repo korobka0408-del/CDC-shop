@@ -2003,23 +2003,19 @@ async function getSupplierPool(params: {
     pool.push(...valid);
   }
 
-  // Cascade OEM analogue matching ONLY for non-article text queries.
-  // For exact OEM article queries (e.g. 06A115561B), skip the 20/60 analogue cascade so
-  // unrelated parts (e.g. Nissan brake pads) never pollute direct article results.
+  // Cascade OEM analogue matching across UniqueTrade (CRM СТО architecture: Autonova-D 60+ & UTR 20+)
   const analogueCodeSet = new Set<string>();
-  if (!params.isOemArticle) {
-    for (const d of discoveredArticles) {
-      const clean = (d.article || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (clean.length >= 3) analogueCodeSet.add(clean);
-    }
-    for (const it of autonovaRes.items) {
-      const cleanSku = (it.sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
-    }
+  for (const d of discoveredArticles) {
+    const clean = (d.article || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (clean.length >= 3) analogueCodeSet.add(clean);
+  }
+  for (const it of autonovaRes.items) {
+    const cleanSku = (it.sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanSku.length >= 3) analogueCodeSet.add(cleanSku);
   }
   const primaryTok = primaryQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  if (!params.isOemArticle && canQueryUtr && analogueCodeSet.size > 0) {
+  if (canQueryUtr && analogueCodeSet.size > 0) {
     const alreadyCovered = new Set(
       utrItems.flatMap((r) => [normalizeSearchToken(r.sku), normalizeSearchToken(r.oem)])
     );
@@ -2194,38 +2190,34 @@ export async function searchCatalog(options: {
 
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
-    if (prepared.isOemArticle) {
+    const isDirectLiveMatch =
+      Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
+    const recSkuNorm = normKey(rec.sku);
+    const recOemNorm = normKey(rec.oem);
+    const matchesDiscoveredArticle =
+      discoveredArticleTokens.size > 0 &&
+      (discoveredArticleTokens.has(recSkuNorm) || discoveredArticleTokens.has(recOemNorm));
+    const matchesDirectUtrArticle =
+      directUtrArticleTokens.size > 0 &&
+      (directUtrArticleTokens.has(recSkuNorm) || directUtrArticleTokens.has(recOemNorm));
+    const matchesEnteredOem =
+      prepared.isOemArticle &&
+      targetArticleNorm.length >= 3 &&
+      (recSkuNorm === targetArticleNorm ||
+        recOemNorm === targetArticleNorm ||
+        recSkuNorm.includes(targetArticleNorm) ||
+        recOemNorm.includes(targetArticleNorm));
+
+    if (
+      isDirectLiveMatch ||
+      matchesDiscoveredArticle ||
+      matchesDirectUtrArticle ||
+      matchesEnteredOem
+    ) {
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
-      const isDirectUtrMatch = rec.id.startsWith('utr-');
-      const recSkuNorm = normKey(rec.sku);
-      const recOemNorm = normKey(rec.oem);
-      const matchesEnteredOem =
-        targetArticleNorm.length >= 3 &&
-        (recSkuNorm === targetArticleNorm ||
-          recOemNorm === targetArticleNorm ||
-          recSkuNorm.includes(targetArticleNorm) ||
-          recOemNorm.includes(targetArticleNorm));
-      const isAutotechnicsDirectOrCross =
-        rec.source === 'Автотехнікс' &&
-        (matchesEnteredOem ||
-          directUtrArticleTokens.has(recSkuNorm) ||
-          directUtrArticleTokens.has(recOemNorm));
-      // Keep ALL direct UniqueTrade replacements, matching Autonova-D offers, and matching Autotechnics price-list rows
-      if (!isDirectUtrMatch && !matchesEnteredOem && !isAutotechnicsDirectOrCross) continue;
-    } else {
-      const isDirectLiveMatch =
-        Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
-      const matchesDiscoveredArticle =
-        discoveredArticleTokens.size > 0 &&
-        (discoveredArticleTokens.has(normKey(rec.sku)) || discoveredArticleTokens.has(normKey(rec.oem)));
-
-      if (isDirectLiveMatch || matchesDiscoveredArticle) {
-        if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
-        if (categoryId && rec.categoryId !== categoryId) continue;
-      } else if (!matchesFilter(rec)) {
-        continue;
-      }
+    } else if (!matchesFilter(rec)) {
+      continue;
     }
     const oemSkuKey = dedupeKey(rec);
     const brandSkuKey = supplierOfferDedupeKey(rec);
@@ -2360,36 +2352,26 @@ export async function searchCatalog(options: {
   }
 
   const allAnalogueCodes = new Set<string>();
-  if (prepared.isOemArticle) {
-    if (targetArticleNorm.length >= 3) {
-      allAnalogueCodes.add(targetArticleNorm);
-    }
-    // Pass only direct SKUs/OEMs already returned in supplierMatches so client Autotechnics IndexedDB can display matching price-list offers
-    for (const rec of supplierMatches) {
+  if (targetArticleNorm.length >= 3) {
+    allAnalogueCodes.add(targetArticleNorm);
+  }
+  for (const d of discoveredArticles) {
+    const tok = normKey(d.article);
+    if (tok.length >= 3) allAnalogueCodes.add(tok);
+  }
+  for (const rec of supplierPool) {
+    if (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-')) {
       const skuTok = normKey(rec.sku);
       const oemTok = normKey(rec.oem);
       if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
       if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
     }
-  } else {
-    for (const d of discoveredArticles) {
-      const tok = normKey(d.article);
-      if (tok.length >= 3) allAnalogueCodes.add(tok);
-    }
-    for (const rec of supplierPool) {
-      if (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-')) {
-        const skuTok = normKey(rec.sku);
-        const oemTok = normKey(rec.oem);
-        if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
-        if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
-      }
-    }
-    for (const rec of supplierMatches) {
-      const skuTok = normKey(rec.sku);
-      const oemTok = normKey(rec.oem);
-      if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
-      if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
-    }
+  }
+  for (const rec of supplierMatches) {
+    const skuTok = normKey(rec.sku);
+    const oemTok = normKey(rec.oem);
+    if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+    if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
   }
 
   return {

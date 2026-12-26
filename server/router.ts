@@ -815,7 +815,7 @@ export function createApiRouter() {
     if (!diag.ok) {
       res.status(502).json({
         ok: false,
-        apiVersion: diag.apiVersion || 'v5',
+        apiVersion: diag.apiVersion || 'v6',
         query,
         error: diag.error || 'Помилка перевірки зʼєднання з АвтоНова-Д.',
         authStatus: diag.authStatus,
@@ -833,7 +833,7 @@ export function createApiRouter() {
     const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
     res.json({
       ok: true,
-      apiVersion: diag.apiVersion || 'v5',
+      apiVersion: diag.apiVersion || 'v6',
       query,
       authStatus: diag.authStatus,
       catalogStatus: diag.catalogStatus ?? 200,

@@ -1287,13 +1287,6 @@ export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
 const AUTONOVA_API_AUTH_FALLBACK = AND_AUTH_URL;
 const AUTONOVA_KEYCLOAK_CLIENT_ID = 'and-gateway-swagger-client';
 const DEFAULT_AUTONOVA_CLIENT_ID = '80761';
-const AUTONOVA_BROWSER_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const AUTONOVA_COMMON_HEADERS: Record<string, string> = {
-  'User-Agent': AUTONOVA_BROWSER_USER_AGENT,
-  Accept: 'application/json',
-  'Accept-Language': 'uk-UA,uk;q=0.9',
-};
 
 function resolveAutonovaClientId(raw?: string): string {
   return String((raw || '').trim() || DEFAULT_AUTONOVA_CLIENT_ID);
@@ -3310,10 +3303,60 @@ async function acquireAutonovaTokenDetailed(params: {
   }
 
   let lastStatus = 0;
-  let lastUrl = AUTONOVA_API_AUTH_FALLBACK;
+  let lastUrl = AND_TOKEN_URL;
   let lastError = 'Не вдалося авторизуватися в АвтоНова-Д.';
 
-  // 1) Primary (STO CRM method): POST /dev/api/v1/auth/token with JSON { username, password }
+  // 1) Primary (CRM STO car_dream_custom method): Keycloak OpenID Connect token endpoint
+  const kcCheck = validateExternalUrl(AND_TOKEN_URL);
+  if (kcCheck.ok) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const formBody = new URLSearchParams({
+        grant_type: 'password',
+        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
+        username: params.login.trim(),
+        password: params.password,
+      });
+      const authRes = await fetch(kcCheck.url.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: formBody.toString(),
+        signal: controller.signal,
+      });
+      lastStatus = authRes.status;
+      lastUrl = AND_TOKEN_URL;
+      if (authRes.ok) {
+        const authJson = (await authRes.json()) as Record<string, unknown>;
+        const token = extractAutonovaToken(authJson);
+        if (token) {
+          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
+            token,
+            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS,
+          });
+          return { ok: true, token, authStatus: authRes.status, authUrl: AND_TOKEN_URL };
+        }
+        lastError = `HTTP ${authRes.status}: відповідь Keycloak не містить access_token.`;
+      } else {
+        const errText = await authRes.text().catch(() => '');
+        lastError = `Помилка авторизації АвтоНова-Д (HTTP ${authRes.status})${
+          errText ? `: ${errText.slice(0, 160)}` : ''
+        }`;
+      }
+    } catch (err) {
+      lastError =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Перевищено час очікування авторизації АвтоНова-Д (15 с).'
+          : 'Помилка мережі при авторизації в АвтоНова-Д.';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2) Fallback: POST /dev/api/v1/auth/token with JSON { username, password }
   const apiTokenUrl = params.baseUrl
     ? `${params.baseUrl.replace(/\/+$/, '')}/auth/token`
     : AUTONOVA_API_AUTH_FALLBACK;
@@ -3330,8 +3373,8 @@ async function acquireAutonovaTokenDetailed(params: {
       const authRes = await fetch(authCheck.url.toString(), {
         method: 'POST',
         headers: {
-          ...AUTONOVA_COMMON_HEADERS,
           'Content-Type': 'application/json',
+          Accept: 'application/json',
         },
         body: JSON.stringify({
           username: params.login.trim(),
@@ -3352,56 +3395,6 @@ async function acquireAutonovaTokenDetailed(params: {
           return { ok: true, token, authStatus: authRes.status, authUrl: url };
         }
         lastError = `HTTP ${authRes.status}: відповідь auth/token не містить access_token.`;
-      } else {
-        const errText = await authRes.text().catch(() => '');
-        lastError = `Помилка авторизації АвтоНова-Д (HTTP ${authRes.status})${
-          errText ? `: ${errText.slice(0, 160)}` : ''
-        }`;
-      }
-    } catch (err) {
-      lastError =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Перевищено час очікування авторизації АвтоНова-Д (15 с).'
-          : 'Помилка мережі при авторизації в АвтоНова-Д.';
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  // 2) Fallback: Keycloak OpenID Connect token endpoint
-  const kcCheck = validateExternalUrl(AND_TOKEN_URL);
-  if (kcCheck.ok) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    try {
-      const formBody = new URLSearchParams({
-        grant_type: 'password',
-        client_id: AUTONOVA_KEYCLOAK_CLIENT_ID,
-        username: params.login.trim(),
-        password: params.password,
-      });
-      const authRes = await fetch(kcCheck.url.toString(), {
-        method: 'POST',
-        headers: {
-          ...AUTONOVA_COMMON_HEADERS,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: formBody.toString(),
-        signal: controller.signal,
-      });
-      lastStatus = authRes.status;
-      lastUrl = AND_TOKEN_URL;
-      if (authRes.ok) {
-        const authJson = (await authRes.json()) as Record<string, unknown>;
-        const token = extractAutonovaToken(authJson);
-        if (token) {
-          AUTONOVA_TOKEN_CACHE.set(cacheKey, {
-            token,
-            expiresAt: Date.now() + AUTONOVA_TOKEN_TTL_MS,
-          });
-          return { ok: true, token, authStatus: authRes.status, authUrl: AND_TOKEN_URL };
-        }
-        lastError = `HTTP ${authRes.status}: відповідь Keycloak не містить access_token.`;
       } else {
         const errText = await authRes.text().catch(() => '');
         lastError = `Помилка авторизації АвтоНова-Д (HTTP ${authRes.status})${
@@ -3439,15 +3432,15 @@ async function buildAutonovaHeaders(params: {
   });
   if (tokenRes.ok) {
     return {
-      ...AUTONOVA_COMMON_HEADERS,
       Authorization: `Bearer ${tokenRes.token}`,
+      Accept: 'application/json',
       clientId: String(effectiveClientId || '80761'),
     };
   }
   const basic = Buffer.from(`${params.login}:${params.password}`, 'utf8').toString('base64');
   return {
-    ...AUTONOVA_COMMON_HEADERS,
     Authorization: `Basic ${basic}`,
+    Accept: 'application/json',
     clientId: String(effectiveClientId || '80761'),
   };
 }
@@ -3674,7 +3667,7 @@ async function fetchAutonovaJsonWithStatus(
   try {
     const res = await fetch(check.url.toString(), {
       method: 'GET',
-      headers: { ...AUTONOVA_COMMON_HEADERS, ...headers },
+      headers: { Accept: 'application/json', ...headers },
       signal: controller.signal,
       redirect: 'follow',
     });
@@ -3770,7 +3763,7 @@ async function fetchAutonovaBatchStocks(params: {
     payloadNode: unknown,
     ctx?: ReturnType<typeof resolveContext>
   ) => {
-    const itemOffers = extractAllAutonovaClientOffers(payloadNode, ctx, { excludeAnalogues: true });
+    const itemOffers = extractAllAutonovaClientOffers(payloadNode, ctx, { excludeAnalogues: false });
     offers.push(...itemOffers);
     const entries = extractAutonovaStockEntries(payloadNode, ctx);
     for (const e of entries) {
@@ -4239,8 +4232,8 @@ export async function testAutonovaConnection(params: {
   }
 
   const headers: Record<string, string> = {
-    ...AUTONOVA_COMMON_HEADERS,
     Authorization: `Bearer ${tokenRes.token}`,
+    Accept: 'application/json',
     clientId: String(cleanClientId || '80761'),
   };
 
@@ -4336,7 +4329,7 @@ export async function testAutonovaConnection(params: {
           partId: info.partId,
           headers,
           timeoutMs: AUTONOVA_TIMEOUT_MS,
-          excludeAnalogues: true,
+          excludeAnalogues: false,
           rootContext: info,
         });
         priceStatuses.push(pRes.status);
@@ -4479,7 +4472,7 @@ export async function testAutonovaConnection(params: {
 
   return {
     ok: true,
-    apiVersion: 'v5',
+    apiVersion: 'v6',
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,
@@ -4711,8 +4704,7 @@ export async function queryAutonovaApiDetailed(params: {
       })
     : [];
 
-  const candidateRowsForExpand =
-    isArticle && exactMatchingRows.length > 0 ? exactMatchingRows : prioritized;
+  const candidateRowsForExpand = prioritized;
 
   const seenPartIds = new Set<string>();
   const rowsToExpand: Array<Record<string, unknown>> = [];
@@ -4767,7 +4759,7 @@ export async function queryAutonovaApiDetailed(params: {
           partId: info.partId,
           headers,
           timeoutMs: AUTONOVA_TIMEOUT_MS,
-          excludeAnalogues: isArticle,
+          excludeAnalogues: false,
           rootContext: info,
         });
         if (
@@ -4792,18 +4784,16 @@ export async function queryAutonovaApiDetailed(params: {
             partId: info.partId,
             headers: freshHeaders,
             timeoutMs: AUTONOVA_TIMEOUT_MS,
-            excludeAnalogues: isArticle,
+            excludeAnalogues: false,
             rootContext: info,
           });
         }
         if (priceRes.ok) {
-          if (!isArticle) {
-            for (const d of priceRes.discoveredArticles) {
-              const normKey = normalizeArticleCacheKey(d.article);
-              if (d.article.length >= 3 && normKey && !seenDiscovered.has(normKey)) {
-                seenDiscovered.add(normKey);
-                discoveredArticles.push(d);
-              }
+          for (const d of priceRes.discoveredArticles) {
+            const normKey = normalizeArticleCacheKey(d.article);
+            if (d.article.length >= 3 && normKey && !seenDiscovered.has(normKey)) {
+              seenDiscovered.add(normKey);
+              discoveredArticles.push(d);
             }
           }
           clientDetail = priceRes.offer;
@@ -4905,23 +4895,10 @@ export async function queryAutonovaApiDetailed(params: {
     }
   }
 
-  // Strictly filter out unrelated parts on OEM article searches
-  const filteredRawItems = isArticle
-    ? rawItems.filter((rec) => {
-        const normSku = normalizeArticleCacheKey(rec.sku);
-        const normOem = normalizeArticleCacheKey(rec.oem);
-        return (
-          normSku === targetArticleNorm ||
-          normOem === targetArticleNorm ||
-          (targetArticleNorm.length >= 3 &&
-            (normSku.includes(targetArticleNorm) || normOem.includes(targetArticleNorm)))
-        );
-      })
-    : rawItems;
-
   // Deduplicate by producerName + wareNumber keeping cheapest price / shortest delivery days,
-  // and always hoist exact article matches (e.g. VAG 06A115561B with 0-1 day delivery) first.
-  const items = dedupeAutonovaRecords(filteredRawItems).sort((a, b) => {
+  // and always hoist exact article matches (e.g. VAG 06A115561B with 0-1 day delivery) first,
+  // followed immediately by all remaining Autonova-D offers & analogues (CRM СТО behavior).
+  const items = dedupeAutonovaRecords(rawItems).sort((a, b) => {
     if (isArticle && targetArticleNorm) {
       const aExact = normalizeArticleCacheKey(a.sku) === targetArticleNorm ? 0 : 1;
       const bExact = normalizeArticleCacheKey(b.sku) === targetArticleNorm ? 0 : 1;
@@ -4931,28 +4908,6 @@ export async function queryAutonovaApiDetailed(params: {
     if (a.wholesalePrice !== b.wholesalePrice) return a.wholesalePrice - b.wholesalePrice;
     return a.deliveryDaysMin - b.deliveryDaysMin;
   });
-
-  if (isArticle) {
-    const exactDiscovered = discoveredArticles.filter((d) => {
-      const normKey = normalizeArticleCacheKey(d.article);
-      return normKey === targetArticleNorm;
-    });
-    for (const it of items) {
-      const normKey = normalizeArticleCacheKey(it.sku);
-      if (normKey === targetArticleNorm && !exactDiscovered.some((d) => normalizeArticleCacheKey(d.article) === normKey)) {
-        exactDiscovered.push({
-          article: it.sku,
-          brand: it.brand,
-          name: it.title,
-          image: it.image,
-        });
-      }
-    }
-    return {
-      items,
-      discoveredArticles: exactDiscovered,
-    };
-  }
 
   // Also register any analogue wareNumbers discovered from client offers for cross-supplier matching/images
   for (const it of items) {
