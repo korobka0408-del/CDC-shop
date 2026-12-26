@@ -2182,21 +2182,37 @@ export async function searchCatalog(options: {
 
   const targetArticleNorm = prepared.isOemArticle ? normKey(prepared.pureArticle) : '';
 
+  const directUtrArticleTokens = new Set<string>();
+  for (const rec of supplierPool) {
+    if (rec.id.startsWith('utr-')) {
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      if (skuTok.length >= 3) directUtrArticleTokens.add(skuTok);
+      if (oemTok.length >= 3) directUtrArticleTokens.add(oemTok);
+    }
+  }
+
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
     if (prepared.isOemArticle) {
-      // Strict OEM article search: never let unrelated supplier analogues slip through
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
+      const isDirectUtrMatch = rec.id.startsWith('utr-');
       const recSkuNorm = normKey(rec.sku);
       const recOemNorm = normKey(rec.oem);
-      const exactOrContained =
+      const matchesEnteredOem =
         targetArticleNorm.length >= 3 &&
         (recSkuNorm === targetArticleNorm ||
           recOemNorm === targetArticleNorm ||
           recSkuNorm.includes(targetArticleNorm) ||
           recOemNorm.includes(targetArticleNorm));
-      if (!exactOrContained) continue;
+      const isAutotechnicsDirectOrCross =
+        rec.source === 'Автотехнікс' &&
+        (matchesEnteredOem ||
+          directUtrArticleTokens.has(recSkuNorm) ||
+          directUtrArticleTokens.has(recOemNorm));
+      // Keep ALL direct UniqueTrade replacements, matching Autonova-D offers, and matching Autotechnics price-list rows
+      if (!isDirectUtrMatch && !matchesEnteredOem && !isAutotechnicsDirectOrCross) continue;
     } else {
       const isDirectLiveMatch =
         Boolean(query) && (rec.id.startsWith('utr-') || rec.id.startsWith('autonova-'));
@@ -2347,6 +2363,13 @@ export async function searchCatalog(options: {
   if (prepared.isOemArticle) {
     if (targetArticleNorm.length >= 3) {
       allAnalogueCodes.add(targetArticleNorm);
+    }
+    // Pass only direct SKUs/OEMs already returned in supplierMatches so client Autotechnics IndexedDB can display matching price-list offers
+    for (const rec of supplierMatches) {
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+      if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
     }
   } else {
     for (const d of discoveredArticles) {

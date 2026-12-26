@@ -2272,6 +2272,12 @@ var AUTONOVA_BASE = "https://api.autonovad.ua/dev/api/v1";
 var AUTONOVA_API_AUTH_FALLBACK = AND_AUTH_URL;
 var AUTONOVA_KEYCLOAK_CLIENT_ID = "and-gateway-swagger-client";
 var DEFAULT_AUTONOVA_CLIENT_ID = "80761";
+var AUTONOVA_BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+var AUTONOVA_COMMON_HEADERS = {
+  "User-Agent": AUTONOVA_BROWSER_USER_AGENT,
+  Accept: "application/json",
+  "Accept-Language": "uk-UA,uk;q=0.9"
+};
 function resolveAutonovaClientId(raw) {
   return String((raw || "").trim() || DEFAULT_AUTONOVA_CLIENT_ID);
 }
@@ -3753,8 +3759,8 @@ async function acquireAutonovaTokenDetailed(params) {
       const authRes = await fetch(authCheck.url.toString(), {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json"
+          ...AUTONOVA_COMMON_HEADERS,
+          "Content-Type": "application/json"
         },
         body: JSON.stringify({
           username: params.login.trim(),
@@ -3799,8 +3805,8 @@ async function acquireAutonovaTokenDetailed(params) {
       const authRes = await fetch(kcCheck.url.toString(), {
         method: "POST",
         headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json"
+          ...AUTONOVA_COMMON_HEADERS,
+          "Content-Type": "application/x-www-form-urlencoded"
         },
         body: formBody.toString(),
         signal: controller.signal
@@ -3841,15 +3847,15 @@ async function buildAutonovaHeaders(params) {
   });
   if (tokenRes.ok) {
     return {
+      ...AUTONOVA_COMMON_HEADERS,
       Authorization: `Bearer ${tokenRes.token}`,
-      Accept: "application/json",
       clientId: String(effectiveClientId || "80761")
     };
   }
   const basic = Buffer.from(`${params.login}:${params.password}`, "utf8").toString("base64");
   return {
+    ...AUTONOVA_COMMON_HEADERS,
     Authorization: `Basic ${basic}`,
-    Accept: "application/json",
     clientId: String(effectiveClientId || "80761")
   };
 }
@@ -4006,7 +4012,7 @@ async function fetchAutonovaJsonWithStatus(url, headers, timeoutMs = AUTONOVA_TI
   try {
     const res = await fetch(check.url.toString(), {
       method: "GET",
-      headers: { Accept: "application/json", ...headers },
+      headers: { ...AUTONOVA_COMMON_HEADERS, ...headers },
       signal: controller.signal,
       redirect: "follow"
     });
@@ -4042,56 +4048,86 @@ async function fetchAutonovaBatchStocks(params) {
   const offers = [];
   const stockOnlyEntries = [];
   const dataItems = collectAutonovaCatalogRows(res.data);
-  const resolveContext = (rawItem) => {
-    if (!rawItem) return void 0;
-    const info = extractAutonovaShortWareInfo(rawItem);
-    const pidKey = info.partId.trim().toLowerCase();
+  const resolveContext = (rawItem, explicitSpareCode) => {
+    const info = rawItem ? extractAutonovaShortWareInfo(rawItem) : {
+      partId: "",
+      wareNumber: "",
+      producerName: "",
+      name: "",
+      imageUrl: ""
+    };
+    const keyCandidate = (explicitSpareCode || info.partId || "").trim();
+    const pidKey = keyCandidate.toLowerCase();
     const matchRow = pidKey && params.rowsByPartId ? params.rowsByPartId.get(pidKey) : void 0;
-    if (!matchRow) return info;
-    const rowInfo = extractAutonovaShortWareInfo(matchRow);
+    const rowInfo = matchRow ? extractAutonovaShortWareInfo(matchRow) : void 0;
+    const fallbackWare = keyCandidate ? keyCandidate.replace(/_\d+$/, "") : "";
     return {
-      partId: info.partId || rowInfo.partId,
-      wareNumber: info.wareNumber || rowInfo.wareNumber,
-      producerName: info.producerName || rowInfo.producerName,
-      name: info.name || rowInfo.name,
-      imageUrl: info.imageUrl || rowInfo.imageUrl
+      partId: info.partId || rowInfo?.partId || keyCandidate,
+      wareNumber: info.wareNumber || rowInfo?.wareNumber || fallbackWare,
+      producerName: info.producerName || rowInfo?.producerName || "",
+      name: info.name || rowInfo?.name || "",
+      imageUrl: info.imageUrl || rowInfo?.imageUrl || ""
     };
   };
+  const ingestStockPayload = (payloadNode, ctx) => {
+    const itemOffers = extractAllAutonovaClientOffers(payloadNode, ctx, { excludeAnalogues: true });
+    offers.push(...itemOffers);
+    const entries = extractAutonovaStockEntries(payloadNode, ctx);
+    for (const e of entries) {
+      if (e.stock > 0 && e.price <= 0) {
+        stockOnlyEntries.push(e);
+      } else if (e.stock > 0 && e.price > 0 && itemOffers.length === 0) {
+        offers.push({
+          raw: e.raw,
+          partId: e.partId,
+          wareNumber: e.wareNumber,
+          producerName: e.producerName || "OEM",
+          name: e.name,
+          imageUrl: e.imageUrl,
+          price: e.price,
+          stock: e.stock,
+          deliveryDays: e.deliveryDays,
+          warehouseName: e.warehouseName,
+          isAnalogue: false
+        });
+      }
+    }
+  };
+  const rootObj = asRecord(res.data);
+  const dictCandidate = asRecord(rootObj?.data) || rootObj;
+  const META_KEYS = /* @__PURE__ */ new Set([
+    "ok",
+    "success",
+    "status",
+    "code",
+    "error",
+    "errors",
+    "message",
+    "meta",
+    "pagination",
+    "total",
+    "count",
+    "data",
+    "result",
+    "results"
+  ]);
+  const dictEntries = dictCandidate ? Object.entries(dictCandidate).filter(([k, v]) => {
+    if (META_KEYS.has(k.toLowerCase())) return false;
+    return v !== null && typeof v === "object";
+  }) : [];
   if (dataItems.length > 0) {
     for (const item of dataItems) {
       const ctx = resolveContext(item);
-      const itemOffers = extractAllAutonovaClientOffers(item, ctx, { excludeAnalogues: true });
-      offers.push(...itemOffers);
-      const entries = extractAutonovaStockEntries(item, ctx);
-      for (const e of entries) {
-        if (e.stock > 0 && e.price <= 0) {
-          stockOnlyEntries.push(e);
-        } else if (e.stock > 0 && e.price > 0 && itemOffers.length === 0) {
-          offers.push({
-            raw: e.raw,
-            partId: e.partId,
-            wareNumber: e.wareNumber,
-            producerName: e.producerName || "OEM",
-            name: e.name,
-            imageUrl: e.imageUrl,
-            price: e.price,
-            stock: e.stock,
-            deliveryDays: e.deliveryDays,
-            warehouseName: e.warehouseName,
-            isAnalogue: false
-          });
-        }
-      }
+      ingestStockPayload(item, ctx);
+    }
+  } else if (dictEntries.length > 0) {
+    for (const [spareCodeKey, entryVal] of dictEntries) {
+      const entryObj = asRecord(entryVal);
+      const ctx = resolveContext(entryObj || void 0, spareCodeKey);
+      ingestStockPayload(entryVal, ctx);
     }
   } else {
-    const fallbackOffers = extractAllAutonovaClientOffers(res.data, void 0, { excludeAnalogues: true });
-    offers.push(...fallbackOffers);
-    const fallbackEntries = extractAutonovaStockEntries(res.data);
-    for (const e of fallbackEntries) {
-      if (e.stock > 0 && e.price <= 0) {
-        stockOnlyEntries.push(e);
-      }
-    }
+    ingestStockPayload(res.data, void 0);
   }
   return { ok: true, status: res.status, offers, stockOnlyEntries, errorText: "" };
 }
@@ -4395,8 +4431,8 @@ async function testAutonovaConnection(params) {
     };
   }
   const headers = {
+    ...AUTONOVA_COMMON_HEADERS,
     Authorization: `Bearer ${tokenRes.token}`,
-    Accept: "application/json",
     clientId: String(cleanClientId || "80761")
   };
   const waresApiBase = !baseUrl || baseUrl.toLowerCase().includes("autonovad.ua") ? AND_API_BASE : `${baseUrl.replace(/\/+$/, "")}/wares`;
@@ -4607,7 +4643,7 @@ async function testAutonovaConnection(params) {
   const priceResponseNote = !cleanClientId ? "ID \u043A\u043B\u0456\u0454\u043D\u0442\u0430 \u043D\u0435 \u0432\u043A\u0430\u0437\u0430\u043D\u043E \u2014 \u0437\u0430\u043F\u0438\u0442 \u043F\u0435\u0440\u0441\u043E\u043D\u0430\u043B\u044C\u043D\u0438\u0445 \u0446\u0456\u043D \u043F\u0440\u043E\u043F\u0443\u0449\u0435\u043D\u043E" : priceStatuses.length === 0 ? "\u0423 \u0437\u043D\u0430\u0439\u0434\u0435\u043D\u0438\u0445 \u0430\u0440\u0442\u0438\u043A\u0443\u043B\u0456\u0432 \u0432\u0456\u0434\u0441\u0443\u0442\u043D\u0456\u0439 partId \u0434\u043B\u044F \u0437\u0430\u043F\u0438\u0442\u0443 \u0446\u0456\u043D" : `${priceNotes.join("; ") || `HTTP ${priceStatuses.join(", ")}`} \xB7 \u0430\u043D\u0430\u043B\u043E\u0433\u0456\u0432: ${uniqueAnalogueTokens.size}`;
   return {
     ok: true,
-    apiVersion: "v4",
+    apiVersion: "v5",
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,
@@ -7119,15 +7155,26 @@ async function searchCatalog(options) {
   );
   const supplierByKey = /* @__PURE__ */ new Map();
   const targetArticleNorm = prepared.isOemArticle ? normKey(prepared.pureArticle) : "";
+  const directUtrArticleTokens = /* @__PURE__ */ new Set();
+  for (const rec of supplierPool) {
+    if (rec.id.startsWith("utr-")) {
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      if (skuTok.length >= 3) directUtrArticleTokens.add(skuTok);
+      if (oemTok.length >= 3) directUtrArticleTokens.add(oemTok);
+    }
+  }
   for (const rec of supplierPool) {
     if (rec.stock <= 0 || rec.wholesalePrice <= 0) continue;
     if (prepared.isOemArticle) {
       if (activeGroup && classifyWarehouseItemGroup(rec) !== activeGroup) continue;
       if (categoryId && rec.categoryId !== categoryId) continue;
+      const isDirectUtrMatch = rec.id.startsWith("utr-");
       const recSkuNorm = normKey(rec.sku);
       const recOemNorm = normKey(rec.oem);
-      const exactOrContained = targetArticleNorm.length >= 3 && (recSkuNorm === targetArticleNorm || recOemNorm === targetArticleNorm || recSkuNorm.includes(targetArticleNorm) || recOemNorm.includes(targetArticleNorm));
-      if (!exactOrContained) continue;
+      const matchesEnteredOem = targetArticleNorm.length >= 3 && (recSkuNorm === targetArticleNorm || recOemNorm === targetArticleNorm || recSkuNorm.includes(targetArticleNorm) || recOemNorm.includes(targetArticleNorm));
+      const isAutotechnicsDirectOrCross = rec.source === "\u0410\u0432\u0442\u043E\u0442\u0435\u0445\u043D\u0456\u043A\u0441" && (matchesEnteredOem || directUtrArticleTokens.has(recSkuNorm) || directUtrArticleTokens.has(recOemNorm));
+      if (!isDirectUtrMatch && !matchesEnteredOem && !isAutotechnicsDirectOrCross) continue;
     } else {
       const isDirectLiveMatch = Boolean(query) && (rec.id.startsWith("utr-") || rec.id.startsWith("autonova-"));
       const matchesDiscoveredArticle = discoveredArticleTokens.size > 0 && (discoveredArticleTokens.has(normKey(rec.sku)) || discoveredArticleTokens.has(normKey(rec.oem)));
@@ -7245,6 +7292,12 @@ async function searchCatalog(options) {
   if (prepared.isOemArticle) {
     if (targetArticleNorm.length >= 3) {
       allAnalogueCodes.add(targetArticleNorm);
+    }
+    for (const rec of supplierMatches) {
+      const skuTok = normKey(rec.sku);
+      const oemTok = normKey(rec.oem);
+      if (skuTok.length >= 3) allAnalogueCodes.add(skuTok);
+      if (oemTok.length >= 3) allAnalogueCodes.add(oemTok);
     }
   } else {
     for (const d of discoveredArticles) {
@@ -8318,7 +8371,7 @@ async function handler(req, res) {
         if (!diag.ok) {
           sendJson(res, 502, {
             ok: false,
-            apiVersion: diag.apiVersion || "v4",
+            apiVersion: diag.apiVersion || "v5",
             query,
             error: diag.error || "\u041F\u043E\u043C\u0438\u043B\u043A\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0438 \u0437\u02BC\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0437 \u0410\u0432\u0442\u043E\u041D\u043E\u0432\u0430-\u0414.",
             authStatus: diag.authStatus,
@@ -8335,7 +8388,7 @@ async function handler(req, res) {
         const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
         sendJson(res, 200, {
           ok: true,
-          apiVersion: diag.apiVersion || "v4",
+          apiVersion: diag.apiVersion || "v5",
           query,
           authStatus: diag.authStatus,
           catalogStatus: diag.catalogStatus ?? 200,

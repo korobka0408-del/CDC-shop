@@ -1287,6 +1287,13 @@ export const AUTONOVA_BASE = 'https://' + 'api.autonovad.ua/dev/api/v1';
 const AUTONOVA_API_AUTH_FALLBACK = AND_AUTH_URL;
 const AUTONOVA_KEYCLOAK_CLIENT_ID = 'and-gateway-swagger-client';
 const DEFAULT_AUTONOVA_CLIENT_ID = '80761';
+const AUTONOVA_BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const AUTONOVA_COMMON_HEADERS: Record<string, string> = {
+  'User-Agent': AUTONOVA_BROWSER_USER_AGENT,
+  Accept: 'application/json',
+  'Accept-Language': 'uk-UA,uk;q=0.9',
+};
 
 function resolveAutonovaClientId(raw?: string): string {
   return String((raw || '').trim() || DEFAULT_AUTONOVA_CLIENT_ID);
@@ -3323,8 +3330,8 @@ async function acquireAutonovaTokenDetailed(params: {
       const authRes = await fetch(authCheck.url.toString(), {
         method: 'POST',
         headers: {
+          ...AUTONOVA_COMMON_HEADERS,
           'Content-Type': 'application/json',
-          Accept: 'application/json',
         },
         body: JSON.stringify({
           username: params.login.trim(),
@@ -3376,8 +3383,8 @@ async function acquireAutonovaTokenDetailed(params: {
       const authRes = await fetch(kcCheck.url.toString(), {
         method: 'POST',
         headers: {
+          ...AUTONOVA_COMMON_HEADERS,
           'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
         },
         body: formBody.toString(),
         signal: controller.signal,
@@ -3432,15 +3439,15 @@ async function buildAutonovaHeaders(params: {
   });
   if (tokenRes.ok) {
     return {
+      ...AUTONOVA_COMMON_HEADERS,
       Authorization: `Bearer ${tokenRes.token}`,
-      Accept: 'application/json',
       clientId: String(effectiveClientId || '80761'),
     };
   }
   const basic = Buffer.from(`${params.login}:${params.password}`, 'utf8').toString('base64');
   return {
+    ...AUTONOVA_COMMON_HEADERS,
     Authorization: `Basic ${basic}`,
-    Accept: 'application/json',
     clientId: String(effectiveClientId || '80761'),
   };
 }
@@ -3667,7 +3674,7 @@ async function fetchAutonovaJsonWithStatus(
   try {
     const res = await fetch(check.url.toString(), {
       method: 'GET',
-      headers: { Accept: 'application/json', ...headers },
+      headers: { ...AUTONOVA_COMMON_HEADERS, ...headers },
       signal: controller.signal,
       redirect: 'follow',
     });
@@ -3737,57 +3744,96 @@ async function fetchAutonovaBatchStocks(params: {
   const stockOnlyEntries: AutonovaStockEntry[] = [];
   const dataItems = collectAutonovaCatalogRows(res.data);
 
-  const resolveContext = (rawItem?: Record<string, unknown>) => {
-    if (!rawItem) return undefined;
-    const info = extractAutonovaShortWareInfo(rawItem);
-    const pidKey = info.partId.trim().toLowerCase();
+  const resolveContext = (rawItem?: Record<string, unknown>, explicitSpareCode?: string) => {
+    const info = rawItem ? extractAutonovaShortWareInfo(rawItem) : {
+      partId: '',
+      wareNumber: '',
+      producerName: '',
+      name: '',
+      imageUrl: '',
+    };
+    const keyCandidate = (explicitSpareCode || info.partId || '').trim();
+    const pidKey = keyCandidate.toLowerCase();
     const matchRow = pidKey && params.rowsByPartId ? params.rowsByPartId.get(pidKey) : undefined;
-    if (!matchRow) return info;
-    const rowInfo = extractAutonovaShortWareInfo(matchRow);
+    const rowInfo = matchRow ? extractAutonovaShortWareInfo(matchRow) : undefined;
+    const fallbackWare = keyCandidate ? keyCandidate.replace(/_\d+$/, '') : '';
     return {
-      partId: info.partId || rowInfo.partId,
-      wareNumber: info.wareNumber || rowInfo.wareNumber,
-      producerName: info.producerName || rowInfo.producerName,
-      name: info.name || rowInfo.name,
-      imageUrl: info.imageUrl || rowInfo.imageUrl,
+      partId: info.partId || rowInfo?.partId || keyCandidate,
+      wareNumber: info.wareNumber || rowInfo?.wareNumber || fallbackWare,
+      producerName: info.producerName || rowInfo?.producerName || '',
+      name: info.name || rowInfo?.name || '',
+      imageUrl: info.imageUrl || rowInfo?.imageUrl || '',
     };
   };
+
+  const ingestStockPayload = (
+    payloadNode: unknown,
+    ctx?: ReturnType<typeof resolveContext>
+  ) => {
+    const itemOffers = extractAllAutonovaClientOffers(payloadNode, ctx, { excludeAnalogues: true });
+    offers.push(...itemOffers);
+    const entries = extractAutonovaStockEntries(payloadNode, ctx);
+    for (const e of entries) {
+      if (e.stock > 0 && e.price <= 0) {
+        stockOnlyEntries.push(e);
+      } else if (e.stock > 0 && e.price > 0 && itemOffers.length === 0) {
+        offers.push({
+          raw: e.raw,
+          partId: e.partId,
+          wareNumber: e.wareNumber,
+          producerName: e.producerName || 'OEM',
+          name: e.name,
+          imageUrl: e.imageUrl,
+          price: e.price,
+          stock: e.stock,
+          deliveryDays: e.deliveryDays,
+          warehouseName: e.warehouseName,
+          isAnalogue: false,
+        });
+      }
+    }
+  };
+
+  // Autonova-D /stock returns a dictionary keyed by exact spareCode:
+  // { data: { "06A115561B_1": { StockDetails: [...] }, ... } }
+  const rootObj = asRecord(res.data);
+  const dictCandidate = asRecord(rootObj?.data) || rootObj;
+  const META_KEYS = new Set([
+    'ok',
+    'success',
+    'status',
+    'code',
+    'error',
+    'errors',
+    'message',
+    'meta',
+    'pagination',
+    'total',
+    'count',
+    'data',
+    'result',
+    'results',
+  ]);
+  const dictEntries = dictCandidate
+    ? Object.entries(dictCandidate).filter(([k, v]) => {
+        if (META_KEYS.has(k.toLowerCase())) return false;
+        return v !== null && typeof v === 'object';
+      })
+    : [];
 
   if (dataItems.length > 0) {
     for (const item of dataItems) {
       const ctx = resolveContext(item);
-      const itemOffers = extractAllAutonovaClientOffers(item, ctx, { excludeAnalogues: true });
-      offers.push(...itemOffers);
-      const entries = extractAutonovaStockEntries(item, ctx);
-      for (const e of entries) {
-        if (e.stock > 0 && e.price <= 0) {
-          stockOnlyEntries.push(e);
-        } else if (e.stock > 0 && e.price > 0 && itemOffers.length === 0) {
-          offers.push({
-            raw: e.raw,
-            partId: e.partId,
-            wareNumber: e.wareNumber,
-            producerName: e.producerName || 'OEM',
-            name: e.name,
-            imageUrl: e.imageUrl,
-            price: e.price,
-            stock: e.stock,
-            deliveryDays: e.deliveryDays,
-            warehouseName: e.warehouseName,
-            isAnalogue: false,
-          });
-        }
-      }
+      ingestStockPayload(item, ctx);
+    }
+  } else if (dictEntries.length > 0) {
+    for (const [spareCodeKey, entryVal] of dictEntries) {
+      const entryObj = asRecord(entryVal);
+      const ctx = resolveContext(entryObj || undefined, spareCodeKey);
+      ingestStockPayload(entryVal, ctx);
     }
   } else {
-    const fallbackOffers = extractAllAutonovaClientOffers(res.data, undefined, { excludeAnalogues: true });
-    offers.push(...fallbackOffers);
-    const fallbackEntries = extractAutonovaStockEntries(res.data);
-    for (const e of fallbackEntries) {
-      if (e.stock > 0 && e.price <= 0) {
-        stockOnlyEntries.push(e);
-      }
-    }
+    ingestStockPayload(res.data, undefined);
   }
 
   return { ok: true, status: res.status, offers, stockOnlyEntries, errorText: '' };
@@ -4193,8 +4239,8 @@ export async function testAutonovaConnection(params: {
   }
 
   const headers: Record<string, string> = {
+    ...AUTONOVA_COMMON_HEADERS,
     Authorization: `Bearer ${tokenRes.token}`,
-    Accept: 'application/json',
     clientId: String(cleanClientId || '80761'),
   };
 
@@ -4433,7 +4479,7 @@ export async function testAutonovaConnection(params: {
 
   return {
     ok: true,
-    apiVersion: 'v4',
+    apiVersion: 'v5',
     authStatus: tokenRes.authStatus,
     authUrl: tokenRes.authUrl,
     catalogStatus: catalogRes.status,

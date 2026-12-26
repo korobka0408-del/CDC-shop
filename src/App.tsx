@@ -641,12 +641,12 @@ export default function App() {
           const targetArticleNorm = isArticleQuery ? norm(searchQueryForApi) : '';
 
           let idbItems = directIdbItems;
-          if (shouldQueryIdb && !isArticleQuery && analogueCodes.length > 0) {
+          if (shouldQueryIdb && analogueCodes.length > 0) {
             const crossIdbItems = await searchAutotechnicsDb({
               query: searchQueryForApi,
               analogueCodes,
               categoryId: category,
-              strictArticle: false,
+              strictArticle: isArticleQuery,
             }).catch(() => [] as PublicProduct[]);
             if (crossIdbItems.length > 0) {
               const seenIdb = new Set(idbItems.map((it) => it.id));
@@ -658,19 +658,6 @@ export default function App() {
           }
 
           let mergedItems = serverItems;
-          if (isArticleQuery && targetArticleNorm.length >= 3) {
-            mergedItems = serverItems.filter((it) => {
-              if (it.inWarehouseNow) return true;
-              const skuN = norm(it.sku);
-              const oemN = norm(it.oem);
-              return (
-                skuN === targetArticleNorm ||
-                oemN === targetArticleNorm ||
-                skuN.includes(targetArticleNorm) ||
-                oemN.includes(targetArticleNorm)
-              );
-            });
-          }
 
           if (idbItems.length > 0) {
             const photoBySku = new Map<string, string>();
@@ -693,17 +680,6 @@ export default function App() {
             const addedFromIdb: PublicProduct[] = [];
             for (const local of idbItems) {
               const skuKey = norm(local.sku);
-              const oemKey = norm(local.oem);
-              if (
-                isArticleQuery &&
-                targetArticleNorm.length >= 3 &&
-                skuKey !== targetArticleNorm &&
-                oemKey !== targetArticleNorm &&
-                !skuKey.includes(targetArticleNorm) &&
-                !oemKey.includes(targetArticleNorm)
-              ) {
-                continue;
-              }
               const key = `${norm(local.brand)}|${skuKey}`;
               const existing = byKey.get(key);
               if (existing) {

@@ -822,7 +822,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         if (!diag.ok) {
           sendJson(res, 502, {
             ok: false,
-            apiVersion: diag.apiVersion || 'v4',
+            apiVersion: diag.apiVersion || 'v5',
             query,
             error: diag.error || 'Помилка перевірки зʼєднання з АвтоНова-Д.',
             authStatus: diag.authStatus,
@@ -840,7 +840,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse): 
         const samplePrice = sample ? Math.round(sample.wholesalePrice * (1 + Math.max(0, markup) / 100)) : 0;
         sendJson(res, 200, {
           ok: true,
-          apiVersion: diag.apiVersion || 'v4',
+          apiVersion: diag.apiVersion || 'v5',
           query,
           authStatus: diag.authStatus,
           catalogStatus: diag.catalogStatus ?? 200,

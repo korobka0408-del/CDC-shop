@@ -677,7 +677,7 @@ export function AdminView({
         }),
       });
       const data = await res.json();
-      const apiVer = typeof data.apiVersion === 'string' && data.apiVersion.trim() ? data.apiVersion.trim() : 'v4';
+      const apiVer = typeof data.apiVersion === 'string' && data.apiVersion.trim() ? data.apiVersion.trim() : 'v5';
       const versionTag = `[${apiVer}]`;
       const authStatusText = data.authStatus ? `HTTP ${data.authStatus}` : 'немає відповіді';
       const catalogText = `${data.catalogCount ?? 0} шт.${data.catalogStatus ? ` (HTTP ${data.catalogStatus})` : ''}`;
@@ -718,7 +718,7 @@ export function AdminView({
     } catch {
       setAutonovaTestResult({
         ok: false,
-        text: '[v4] Помилка зʼєднання із сервером під час тесту АвтоНова-Д.',
+        text: '[v5] Помилка зʼєднання із сервером під час тесту АвтоНова-Д.',
       });
     } finally {
       setTestingAutonova(false);
